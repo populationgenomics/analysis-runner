@@ -12,6 +12,34 @@ BATCH_URL_UNAVAILABLE = 'URL_UNAVAILABLE'
 # Metamist meta key, set when the entry is reused for a resumed run
 UPDATED_TIMESTAMP_KEY = 'updated_timestamp'
 
+# https://docs.seqera.io/platform-api/create-workflow-launch resume/relaunch fields
+SOURCE_LAUNCH_FIELDS = (
+    'pipeline',
+    'configProfiles',
+    'userSecrets',
+    'workspaceSecrets',
+    'towerConfig',
+    'preRunScript',
+    'postRunScript',
+    'mainScript',
+    'entryName',
+    'schemaName',
+    'pullLatest',
+    'stubRun',
+    'optimizationId',
+    'optimizationTargets',
+    'headJobCpus',
+    'headJobMemoryMb',
+    'launchContainer',
+    'outputDir',
+    'syntaxParser',
+    'nextflowVersion',
+    'fusionVersion',
+    'fusionSnapshots',
+    'pipelineSchemaId',
+    'overrideNextflowFusionVersion',
+)
+
 SEQERA_KEYS = {
     'commit_id': 'commitId',
     'config_text': 'configText',

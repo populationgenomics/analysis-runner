@@ -10,6 +10,7 @@ from seqera_api import (
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
     SEQERA_STATUS_KEY,
+    SOURCE_LAUNCH_FIELDS,
     UPDATED_TIMESTAMP_KEY,
     SeqeraApiClient,
 )
@@ -163,9 +164,7 @@ def get_source_ar_guid(source_launch: dict) -> str:
     return ar_guid
 
 
-def get_source_launch(
-    seqera: SeqeraApiClient, params: dict, dataset_config: dict
-) -> tuple[dict, str]:
+def get_source_launch(seqera: SeqeraApiClient, params: dict) -> tuple[dict, str]:
 
     source_id = params['workflow_id']
     source_launch = seqera.describe_workflow_launch(source_id)
@@ -173,7 +172,8 @@ def get_source_launch(
     # paramsText may contain dataset and access_level fields but this is not
     # guaranteed. Therefore, computeEnv is compared.
     source_compute_env = source_launch.get('computeEnv') or {}
-    if str(source_compute_env.get('id')) != str(dataset_config['compute_env_id']):
+    compute_env_id = seqera.dataset_config['compute_env_id']
+    if str(source_compute_env.get('id')) != str(compute_env_id):
         raise web.HTTPBadRequest(
             reason=f'Run {source_id} does not belong to dataset {params["dataset"]} '
             f'at {params["access_level"]} access level'
@@ -214,7 +214,8 @@ def submit_from_source_launch(
     run_params[AR_GUID_NAME] = ar_guid
 
     launch = {
-        **source_launch,
+        **{field: source_launch.get(field) for field in SOURCE_LAUNCH_FIELDS},
+        'computeEnvId': (source_launch.get('computeEnv') or {}).get('id'),
         'workDir': work_dir,
         'revision': commit,
         'resume': resume,
@@ -222,9 +223,9 @@ def submit_from_source_launch(
         'paramsText': json.dumps(run_params),
         'configText': params.get('config_text', source_launch.get('configText')),
     }
-    if not resume:
-        # A relaunch starts a new session.
-        launch.pop('sessionId', None)
+    if resume:
+        # A resume continues the original session; a relaunch starts a new one.
+        launch['sessionId'] = source_launch.get('sessionId')
 
     return seqera.submit_launch(
         {key: value for key, value in launch.items() if value is not None}
@@ -239,7 +240,7 @@ async def resume_run(
     dir, so cached tasks are reused.
     """
     source_id = params['workflow_id']
-    source_launch, ar_guid = get_source_launch(seqera, params, dataset_config)
+    source_launch, ar_guid = get_source_launch(seqera, params)
 
     # The original run is one of its session's runs, so it is taken from that list
     session_id = source_launch['sessionId']
@@ -301,11 +302,13 @@ async def relaunch_run(
     Relaunch the original run from scratch as an independent run, under a new
     ar_guid, work dir and session.
     """
-    source_launch, _ = get_source_launch(seqera, params, dataset_config)
+    source_launch, _ = get_source_launch(seqera, params)
 
     # The original commit, or fallback to revision (a branch, tag, or commit).
     commit = source_launch.get('resumeCommitId') or source_launch['revision']
-    repo = await check_source_pipeline(source_launch, commit, params, dataset_config)
+    repo = await check_source_pipeline(
+        source_launch['pipeline'], commit, params, dataset_config
+    )
 
     ar_guid = generate_ar_guid()
 
