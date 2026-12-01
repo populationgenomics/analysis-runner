@@ -1,6 +1,5 @@
 import datetime
 import json
-import logging
 import re
 import urllib.parse
 from typing import Any
@@ -22,10 +21,10 @@ from util import (
     get_email_from_request,
     get_server_config,
     log_submission_to_metamist,
+    update_submission_in_metamist,
 )
 
 from cpg_utils.config import AR_GUID_NAME
-from metamist.graphql import gql, query_async
 
 
 def parse_github_url(url_str: str) -> tuple[str, str, str | None, str | None]:
@@ -338,21 +337,6 @@ async def relaunch_run(
     }
 
 
-UPDATE_SUBMISSION_MUTATION = gql(
-    """
-    mutation UpdateAnalysisRunnerEntry(
-        $arGuid: String!, $update: AnalysisRunnerUpdateInput!
-    ) {
-        analysisRunner {
-            updateAnalysisRunnerLog(arGuid: $arGuid, arUpdateInput: $update) {
-                arGuid
-            }
-        }
-    }
-    """
-)
-
-
 async def log_resume_to_metamist(
     ar_guid: str,
     workflow_id: str,
@@ -360,9 +344,8 @@ async def log_resume_to_metamist(
     email: str,
     url: str | None,
 ) -> None:
-    update: dict[str, Any] = {
-        # The scheduled job will set the config path
-        'clearConfigPath': True,
+    updated_log = {
+        'configPath': None,
         'batchUrl': url or URL_UNAVAILABLE.upper(),
         'submittingUser': email,
         'meta': {
@@ -378,19 +361,7 @@ async def log_resume_to_metamist(
         },
     }
 
-    try:
-        await query_async(
-            UPDATE_SUBMISSION_MUTATION, {'arGuid': ar_guid, 'update': update}
-        )
-    except Exception:
-        # The run is already launched, so don't fail the request.
-        logging.exception(
-            f'Failed to update the metamist entry for {ar_guid} with resumed '
-            f'workflow {workflow_id}',
-        )
-        return
-
-    logging.info(f'Updated the metamist entry for {ar_guid}: resumed as {workflow_id}')
+    await update_submission_in_metamist(ar_guid, updated_log)
 
 
 def add_seqera_routes(routes: web.RouteTableDef):
