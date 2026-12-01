@@ -7,6 +7,7 @@ from typing import Any
 import requests
 from aiohttp import web
 from seqera_api import (
+    BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
     SEQERA_STATUS_KEY,
     UPDATED_TIMESTAMP_KEY,
@@ -100,9 +101,6 @@ async def check_commit_on_main(owner: str, repo: str, commit: str, is_test: bool
             raise web.HTTPBadRequest(reason='Commit is not present on main branch')
 
 
-URL_UNAVAILABLE = 'URL unavailable'
-
-
 def workflow_location(
     seqera: SeqeraApiClient, workflow_id: str
 ) -> tuple[str, str | None]:
@@ -140,7 +138,7 @@ async def log_submission(
         'environment': environment,
         'meta': meta,
     }
-    metadata['batch_url'] = url or URL_UNAVAILABLE.upper()
+    metadata['batch_url'] = url or BATCH_URL_UNAVAILABLE
 
     await log_submission_to_metamist(metadata)
 
@@ -346,7 +344,7 @@ async def log_resume_to_metamist(
 ) -> None:
     updated_log = {
         'configPath': None,
-        'batchUrl': url or URL_UNAVAILABLE.upper(),
+        'batchUrl': url or BATCH_URL_UNAVAILABLE,
         'submittingUser': email,
         'meta': {
             'workflow_id': workflow_id,
@@ -363,6 +361,7 @@ async def log_resume_to_metamist(
 
     await update_submission_in_metamist(ar_guid, updated_log)
 
+URL_UNAVAILABLE = '[URL unavailable]'
 
 def add_seqera_routes(routes: web.RouteTableDef):
     """Add Seqera routes to 'routes' flask API."""
@@ -416,16 +415,13 @@ def add_seqera_routes(routes: web.RouteTableDef):
         }
 
         where, url = workflow_location(seqera, workflow_id)
-        if url:
-            metadata['batch_url'] = url
-        else:
-            placeholder = 'URL unavailable'
-            url = f'[{placeholder}]'
-            metadata['batch_url'] = placeholder.upper()
+        metadata['batch_url'] = url or BATCH_URL_UNAVAILABLE
 
         await log_submission_to_metamist(metadata)
 
-        return web.Response(text=f'Workflow {workflow_id} submitted{where}.\n{url}\n')
+        return web.Response(
+            text=f'Workflow {workflow_id} submitted{where}.\n{url or URL_UNAVAILABLE}\n'
+        )
 
     @routes.post('/seqera/resume')
     async def seqera_resume(request: web.Request) -> web.Response:
@@ -438,10 +434,6 @@ def add_seqera_routes(routes: web.RouteTableDef):
         workflow_id = submission_info['workflow_id']
         where, url = workflow_location(seqera, workflow_id)
 
-        if url is None:
-            placeholder = 'URL unavailable'
-            url = f'[{placeholder}]'
-
         # The ar_guid is kept, so update its existing metamist entry.
         await log_resume_to_metamist(
             ar_guid=submission_info[AR_GUID_NAME],
@@ -451,7 +443,9 @@ def add_seqera_routes(routes: web.RouteTableDef):
             url=url,
         )
 
-        return web.Response(text=f'Workflow {workflow_id} resumed{where}.\n{url}\n')
+        return web.Response(
+            text=f'Workflow {workflow_id} resumed{where}.\n{url or URL_UNAVAILABLE}\n'
+        )
 
     @routes.post('/seqera/relaunch')
     async def seqera_relaunch(request: web.Request) -> web.Response:
@@ -479,13 +473,10 @@ def add_seqera_routes(routes: web.RouteTableDef):
         }
 
         where, url = workflow_location(seqera, workflow_id)
-        if url:
-            metadata['batch_url'] = url
-        else:
-            placeholder = 'URL unavailable'
-            url = f'[{placeholder}]'
-            metadata['batch_url'] = placeholder.upper()
+        metadata['batch_url'] = url or BATCH_URL_UNAVAILABLE
 
         await log_submission_to_metamist(metadata)
 
-        return web.Response(text=f'Workflow {workflow_id} relaunched{where}.\n{url}\n')
+        return web.Response(
+            text=f'Workflow {workflow_id} relaunched{where}.\n{url or URL_UNAVAILABLE}\n'
+        )
