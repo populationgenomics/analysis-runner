@@ -114,9 +114,6 @@ def get_entry_age(entry: dict) -> datetime.timedelta:
     # A resumed run reuses the entry, so its age starts from the resume.
     timestamp = entry['meta'].get(UPDATED_TIMESTAMP_KEY) or entry['timestamp']
     last_modified = datetime.datetime.fromisoformat(timestamp)
-    if last_modified.tzinfo is None:
-        # MariaDB Metamist stores the timestamp without a timezone, in UTC
-        last_modified = last_modified.replace(tzinfo=datetime.timezone.utc)
     return datetime.datetime.now(datetime.timezone.utc) - last_modified
 
 
