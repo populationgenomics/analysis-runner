@@ -123,7 +123,6 @@ class SeqeraApiClient:
             }
         }
 
-        # TODO: config_url (standard/full --config) is not handled yet and is ignored.
         for ar_key, seqera_key in SEQERA_KEYS.items():
             if ar_key in params:
                 launch['launch'][seqera_key] = params[ar_key]
