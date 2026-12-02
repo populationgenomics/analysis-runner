@@ -112,39 +112,7 @@ def workflow_location(
         return '', None
 
 
-async def log_submission(
-    *,
-    ar_guid: str,
-    run_name: str,
-    params: dict,
-    email: str,
-    environment: str,
-    repo: str,
-    commit: str,
-    script: str | None,
-    meta: dict,
-    url: str | None,
-) -> None:
-    """Record the submission in metamist."""
-    metadata = {
-        AR_GUID_NAME: ar_guid,
-        'name': run_name,
-        'dataset': params['dataset'],
-        'user': email,
-        'accessLevel': params['access_level'],
-        'repo': repo,
-        'commit': commit,
-        'script': script,
-        'description': params.get('description'),
-        'environment': environment,
-        'meta': meta,
-    }
-    metadata['batch_url'] = url or BATCH_URL_UNAVAILABLE
-
-    await log_submission_to_metamist(metadata)
-
-
-SOURCE_RUN_STATUSES = ('FAILED', 'CANCELLED')
+RESUMABLE_RUN_STATUSES = ('FAILED', 'CANCELLED')
 ACTIVE_RUN_STATUSES = ('SUBMITTED', 'RUNNING')
 
 
@@ -255,7 +223,7 @@ async def resume_run(
         if w.get('status') in ACTIVE_RUN_STATUSES:
             raise web.HTTPBadRequest(
                 reason=f'Run {source_id} cannot be resumed, '
-                       f'another run in the same session is already submitted or running.',
+                f'another run in the same session is already submitted or running.',
             )
         if w['id'] == source_id:
             source_workflow = w
@@ -264,22 +232,23 @@ async def resume_run(
     if source_workflow is None:
         source_workflow = seqera.describe_workflow(source_id)
 
-    if source_workflow.get('status') not in SOURCE_RUN_STATUSES:
+    if source_workflow.get('status') not in RESUMABLE_RUN_STATUSES:
         raise web.HTTPBadRequest(
-            reason=f'Only runs with status {", ".join(SOURCE_RUN_STATUSES)} '
+            reason=f'Only runs with status {", ".join(RESUMABLE_RUN_STATUSES)} '
             f'can be resumed.',
         )
 
     # resumeCommitId makes the new run use the same commit as the original run.
-    # If it is empty, the original run possibly failed before the
-    # previous workflow started.
+    # If it is empty, the original run possibly failed before the workflow started.
     commit = source_launch.get('resumeCommitId')
     if not commit:
         raise web.HTTPBadRequest(
             reason=f'Run {source_id} has nothing to resume, relaunch or resubmit it instead.'
         )
 
-    await check_source_pipeline(source_launch['pipeline'], commit, params, dataset_config)
+    await check_source_pipeline(
+        source_launch['pipeline'], commit, params, dataset_config
+    )
 
     run_name = source_workflow['runName']
     if source_workflow.get('resume'):
@@ -358,7 +327,7 @@ async def log_resume_to_metamist(
     email: str,
     url: str | None,
 ) -> None:
-    updated_log = {
+    updated_metadata = {
         'configPath': None,
         'batchUrl': url or BATCH_URL_UNAVAILABLE,
         'submittingUser': email,
@@ -375,9 +344,11 @@ async def log_resume_to_metamist(
         },
     }
 
-    await update_submission_in_metamist(ar_guid, updated_log)
+    await update_submission_in_metamist(ar_guid, updated_metadata)
+
 
 URL_UNAVAILABLE = '[URL unavailable]'
+
 
 def add_seqera_routes(routes: web.RouteTableDef):
     """Add Seqera routes to 'routes' flask API."""

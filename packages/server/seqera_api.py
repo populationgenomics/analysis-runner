@@ -5,7 +5,6 @@ from aiohttp import web
 from cachetools.func import lru_cache
 from util import get_seqera_config, read_ar_secret
 
-
 SEQERA_STATUS_KEY = 'seqera_status'
 CONFIG_PENDING = 'CONFIG_PENDING'
 BATCH_URL_UNAVAILABLE = 'URL_UNAVAILABLE'

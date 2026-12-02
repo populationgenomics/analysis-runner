@@ -525,15 +525,17 @@ UPDATE_SUBMISSION_MUTATION = gql(
 )
 
 
-async def update_submission_in_metamist(ar_guid: str, updated_log: dict[str, Any]) -> None:
+async def update_submission_in_metamist(
+    ar_guid: str, updated_metadata: dict[str, Any]
+) -> None:
     try:
         await query_async(
-            UPDATE_SUBMISSION_MUTATION, {'arGuid': ar_guid, 'update': updated_log}
+            UPDATE_SUBMISSION_MUTATION, {'arGuid': ar_guid, 'update': updated_metadata}
         )
     except Exception:
         logging.exception(
             f'Failed to update analysis-runner log in metamist for {ar_guid}, '
-            f'update: {json.dumps(updated_log, default=str)}',
+            f'updated entry: {json.dumps(updated_metadata, default=str)}',
         )
         return
 
