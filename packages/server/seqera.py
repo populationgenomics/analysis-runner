@@ -145,6 +145,7 @@ async def log_submission(
 
 
 SOURCE_RUN_STATUSES = ('FAILED', 'CANCELLED')
+ACTIVE_RUN_STATUSES = ('SUBMITTED', 'RUNNING')
 
 
 def get_source_ar_guid(source_launch: dict) -> str:
@@ -221,6 +222,7 @@ def submit_from_source_launch(
         'resume': resume,
         'runName': run_name,
         'paramsText': json.dumps(run_params),
+        # TODO: config_url (standard/full --config) is not handled yet and is ignored.
         'configText': params.get('config_text', source_launch.get('configText')),
     }
     if resume:
@@ -245,9 +247,22 @@ async def resume_run(
     # The original run is one of its session's runs, so it is taken from that list
     session_id = source_launch['sessionId']
     workflows_of_session_id = seqera.list_workflows(f'sessionId:{session_id}')
-    source_workflow = next(
-        (w for w in workflows_of_session_id if w['id'] == source_id), None
-    ) or seqera.describe_workflow(source_id)
+
+    source_workflow = None
+    # The runs sharing this run's session, this one last.
+    session_workflow_ids = []
+    for w in workflows_of_session_id:
+        if w.get('status') in ACTIVE_RUN_STATUSES:
+            raise web.HTTPBadRequest(
+                reason=f'Run {source_id} cannot be resumed, '
+                       f'another run in the same session is already submitted or running.',
+            )
+        if w['id'] == source_id:
+            source_workflow = w
+        session_workflow_ids.append(w['id'])
+
+    if source_workflow is None:
+        source_workflow = seqera.describe_workflow(source_id)
 
     if source_workflow.get('status') not in SOURCE_RUN_STATUSES:
         raise web.HTTPBadRequest(
@@ -284,8 +299,6 @@ async def resume_run(
         run_name=run_name,
     )
 
-    # The runs sharing this run's session, this one last.
-    session_workflow_ids = [workflow['id'] for workflow in workflows_of_session_id]
     session_workflow_ids.append(workflow_id)
 
     return {
@@ -414,7 +427,7 @@ def add_seqera_routes(routes: web.RouteTableDef):
             'script': main_script,
             'description': params.get('description'),
             'environment': cloud_environment,
-            'meta': {'workflow_id': workflow_id},
+            'meta': {'workflow_id': workflow_id, SEQERA_STATUS_KEY: CONFIG_PENDING},
         }
 
         where, url = workflow_location(seqera, workflow_id)

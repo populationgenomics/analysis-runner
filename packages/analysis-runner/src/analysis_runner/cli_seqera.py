@@ -287,7 +287,7 @@ RESUME_WARNING = (
     'Continue?'
 )
 RELAUNCH_WARNING = (
-    'Relaunching runs the pipeline from scratch under a new AR GUID and work '
+    'Relaunching runs the workflow from scratch under a new AR GUID and work '
     'directory. No cached tasks are reused. Continue?'
 )
 
