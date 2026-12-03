@@ -1,6 +1,18 @@
+import datetime
+import json
+import re
+from typing import Any
+
 import requests
 from aiohttp import web
-from seqera_api import SeqeraApiClient
+from seqera_api import (
+    BATCH_URL_UNAVAILABLE,
+    CONFIG_PENDING,
+    SEQERA_STATUS_KEY,
+    SOURCE_LAUNCH_FIELDS,
+    UPDATED_TIMESTAMP_KEY,
+    SeqeraApiClient,
+)
 from util import (
     GithubUrl,
     check_allowed_repos,
@@ -12,6 +24,7 @@ from util import (
     get_file_at_commit,
     get_server_config,
     log_submission_to_metamist,
+    update_submission_in_metamist,
 )
 
 from cpg_utils.config import AR_GUID_NAME
@@ -40,6 +53,20 @@ def check_allowed_owner_repo(owner: str, repo: str, dataset_config: dict, datase
     check_allowed_repos(dataset_config=dataset_config, repo=repo, dataset=dataset)
 
 
+async def parse_repository(repository: str) -> tuple[str, str]:
+    """Get the (owner, repo) of a pipeline repository."""
+    if repository.count('/') < 2:  # noqa: PLR2004
+        # Repository may be specified as 'repo' or 'popgen/repo'
+        owner, _, repo = repository.rpartition('/')
+        return owner or DEFAULT_GITHUB_ORGANISATION, repo
+
+    # ...or as a complete (but path-less) GitHub URL
+    url = await GithubUrl.parse(repository)
+    if url.has_path():
+        raise ValueError('GitHub repository URL without file path required')
+    return url.owner, url.repo
+
+
 SYNTAX_PARSERS = ('v1', 'v2')
 DEFAULT_SYNTAX_PARSER = 'v2'
 
@@ -62,68 +89,323 @@ def sanitise_run_name(name: str) -> str:
     return name[:80]
 
 
+async def read_seqera_request(request: web.Request) -> tuple[str, dict, str, dict]:
+    email = get_email_from_request(request)
+    params = await request.json()
+
+    cloud_environment = get_and_check_cloud_environment(params)
+    dataset_config = check_dataset_and_group(
+        server_config=get_server_config(),
+        environment=cloud_environment,
+        dataset=params['dataset'],
+        email=email,
+    )
+    return email, params, cloud_environment, dataset_config
+
+
+async def check_commit_on_main(owner: str, repo: str, commit: str, is_test: bool):
+    """Unless at test, the commit must be on the main branch."""
+    if not is_test:
+        on_main = await check_branch_contains_commit(repo, 'main', commit, owner)
+        if not on_main:
+            raise web.HTTPBadRequest(reason='Commit is not present on main branch')
+
+
+async def resolve_config(params: dict, dataset_config: dict, is_test: bool) -> None:
+    """Validate --config, and fetch a config URL into config_text."""
+    dataset = params['dataset']
+    if not is_test and 'config_text' in params:
+        reason = f'--config LOCALFILE may not be used in {params["access_level"]}'
+        raise web.HTTPBadRequest(reason=reason)
+
+    if config_url := params.get('config_url'):
+        url = await GithubUrl.parse(config_url)
+
+        check_allowed_owner_repo(url.owner, url.repo, dataset_config, dataset)
+        await url.parse_path()
+        if not is_test:
+            on_main = await check_branch_contains_commit(
+                url.repo, 'main', url.ref, url.owner
+            )
+            if not on_main:
+                reason = 'Config URL is not present on main branch'
+                raise web.HTTPBadRequest(reason=reason)
+
+        params['config_text'] = await get_file_at_commit(url)
+
+
+def workflow_location(
+    seqera: SeqeraApiClient, workflow_id: str
+) -> tuple[str, str | None]:
+    try:
+        where = f' at [{seqera.org_name} / {seqera.workspace_name}] workspace'
+        return where, seqera.workflow_url(workflow_id)
+    except (requests.HTTPError, KeyError):
+        return '', None
+
+
+RESUMABLE_RUN_STATUSES = ('FAILED', 'CANCELLED')
+ACTIVE_RUN_STATUSES = ('SUBMITTED', 'RUNNING')
+
+
+def get_source_ar_guid(source_launch: dict) -> str:
+    """The ar_guid the analysis-runner injected into the source run's params."""
+    try:
+        source_params = json.loads(source_launch.get('paramsText') or '{}')
+    except json.JSONDecodeError:
+        source_params = None
+
+    ar_guid = (
+        source_params.get(AR_GUID_NAME) if isinstance(source_params, dict) else None
+    )
+    if not ar_guid:
+        raise web.HTTPBadRequest(
+            reason='The source run was not launched by the analysis-runner'
+        )
+    return ar_guid
+
+
+def get_source_launch(seqera: SeqeraApiClient, params: dict) -> tuple[dict, str]:
+
+    source_id = params['workflow_id']
+    source_launch = seqera.describe_workflow_launch(source_id)
+
+    # paramsText may contain dataset and access_level fields but this is not
+    # guaranteed. Therefore, computeEnv is compared.
+    source_compute_env = source_launch.get('computeEnv') or {}
+    compute_env_id = seqera.dataset_config['compute_env_id']
+    if str(source_compute_env.get('id')) != str(compute_env_id):
+        raise web.HTTPBadRequest(
+            reason=f'Run {source_id} does not belong to dataset {params["dataset"]} '
+            f'at {params["access_level"]} access level'
+        )
+
+    return source_launch, get_source_ar_guid(source_launch)
+
+
+async def check_source_pipeline(
+    pipeline: str, commit: str, params: dict, dataset_config: dict
+) -> str:
+    """
+    Revalidate the original run's pipeline
+    """
+    url = await GithubUrl.parse(pipeline)
+    check_allowed_owner_repo(url.owner, url.repo, dataset_config, params['dataset'])
+    await check_commit_on_main(
+        url.owner, url.repo, commit, params['access_level'] == 'test'
+    )
+    return url.repo
+
+
+def submit_from_source_launch(
+    seqera: SeqeraApiClient,
+    source_launch: dict,
+    params: dict,
+    resume: bool,
+    ar_guid: str,
+    commit: str,
+    work_dir: str,
+    run_name: str,
+) -> str:
+    # A new params file replaces the source params as a whole.
+    if 'params' in params:
+        run_params = params['params']
+    else:
+        run_params = json.loads(source_launch.get('paramsText') or '{}')
+    run_params[AR_GUID_NAME] = ar_guid
+
+    launch = {
+        **{field: source_launch.get(field) for field in SOURCE_LAUNCH_FIELDS},
+        'computeEnvId': (source_launch.get('computeEnv') or {}).get('id'),
+        'workDir': work_dir,
+        'revision': commit,
+        'resume': resume,
+        'runName': run_name,
+        'paramsText': json.dumps(run_params),
+        'configText': params.get('config_text', source_launch.get('configText')),
+    }
+    if resume:
+        # A resume continues the original session; a relaunch starts a new one.
+        launch['sessionId'] = source_launch.get('sessionId')
+
+    return seqera.submit_launch(
+        {key: value for key, value in launch.items() if value is not None}
+    )
+
+
+async def resume_run(
+    params: dict, seqera: SeqeraApiClient, dataset_config: dict
+) -> dict[str, Any]:
+    """
+    Resume the original run in its own session, under the same ar_guid and work
+    dir, so cached tasks are reused.
+    """
+    source_id = params['workflow_id']
+    source_launch, ar_guid = get_source_launch(seqera, params)
+
+    # The original run is one of its session's runs, so it is taken from that list
+    session_id = source_launch['sessionId']
+    workflows_of_session_id = seqera.list_workflows(f'sessionId:{session_id}')
+
+    source_workflow = None
+    # The runs sharing this run's session, this one last.
+    session_workflow_ids = []
+    for w in workflows_of_session_id:
+        if w.get('status') in ACTIVE_RUN_STATUSES:
+            raise web.HTTPBadRequest(
+                reason=f'Run {source_id} cannot be resumed, '
+                f'another run in the same session is already submitted or running.',
+            )
+        if w['id'] == source_id:
+            source_workflow = w
+        session_workflow_ids.append(w['id'])
+
+    if source_workflow is None:
+        source_workflow = seqera.describe_workflow(source_id)
+
+    if source_workflow.get('status') not in RESUMABLE_RUN_STATUSES:
+        raise web.HTTPBadRequest(
+            reason=f'Only runs with status {", ".join(RESUMABLE_RUN_STATUSES)} '
+            f'can be resumed.',
+        )
+
+    # resumeCommitId makes the new run use the same commit as the original run.
+    # If it is empty, the original run probably failed before the workflow started.
+    commit = source_launch.get('resumeCommitId')
+    if not commit:
+        raise web.HTTPBadRequest(
+            reason=f'Run {source_id} has nothing to resume, relaunch or resubmit it instead.'
+        )
+
+    await check_source_pipeline(
+        source_launch['pipeline'], commit, params, dataset_config
+    )
+    await resolve_config(params, dataset_config, params['access_level'] == 'test')
+
+    run_name = source_workflow['runName']
+    if source_workflow.get('resume'):
+        # The original run was itself a resume: drop its version.
+        # Based on {user_name}-{commit}-{main_script} format
+        run_name = re.sub(r'-\d+$', '', run_name)
+    run_name = f'{run_name}-{len(workflows_of_session_id) + 1}'
+
+    workflow_id = submit_from_source_launch(
+        seqera,
+        source_launch,
+        params,
+        resume=True,
+        ar_guid=ar_guid,
+        commit=commit,
+        work_dir=source_launch['resumeDir'],
+        run_name=run_name,
+    )
+
+    session_workflow_ids.append(workflow_id)
+
+    return {
+        'workflow_id': workflow_id,
+        AR_GUID_NAME: ar_guid,
+        'session_workflow_ids': session_workflow_ids,
+    }
+
+
+async def relaunch_run(
+    params: dict, seqera: SeqeraApiClient, dataset_config: dict, email: str
+) -> dict[str, Any]:
+    """
+    Relaunch the original run from scratch as an independent run, under a new
+    ar_guid, work dir and session.
+    """
+    source_launch, _ = get_source_launch(seqera, params)
+
+    # The original commit, or fallback to revision (a branch, tag, or commit).
+    commit = source_launch.get('resumeCommitId') or source_launch['revision']
+    repo = await check_source_pipeline(
+        source_launch['pipeline'], commit, params, dataset_config
+    )
+    await resolve_config(params, dataset_config, params['access_level'] == 'test')
+
+    ar_guid = generate_ar_guid()
+
+    # Named like a new launch.
+    user_name, _ = email.split('@', 1)
+    main_script = source_launch.get('mainScript') or 'main.nf'
+    run_name = sanitise_run_name(f'{user_name}-{commit}-{main_script}')
+
+    workflow_id = submit_from_source_launch(
+        seqera,
+        source_launch,
+        params,
+        resume=False,
+        ar_guid=ar_guid,
+        commit=commit,
+        work_dir=seqera.run_work_dir(ar_guid),
+        run_name=run_name,
+    )
+
+    return {
+        'workflow_id': workflow_id,
+        AR_GUID_NAME: ar_guid,
+        'run_name': run_name,
+        'repo': repo,
+        'commit': commit,
+        'main_script': main_script,
+    }
+
+
+async def log_resume_to_metamist(
+    ar_guid: str,
+    workflow_id: str,
+    session_workflow_ids: list[str],
+    email: str,
+    url: str | None,
+) -> None:
+    updated_metadata = {
+        'configPath': None,
+        'batchUrl': url or BATCH_URL_UNAVAILABLE,
+        'submittingUser': email,
+        'meta': {
+            'workflow_id': workflow_id,
+            SEQERA_STATUS_KEY: CONFIG_PENDING,
+            # Other the workflows sharing the same session-id (in other words resumed under
+            # same arguid)
+            'session_workflow_ids': session_workflow_ids,
+            # Last updated timestamp
+            UPDATED_TIMESTAMP_KEY: datetime.datetime.now(
+                datetime.timezone.utc
+            ).isoformat(),
+        },
+    }
+
+    await update_submission_in_metamist(ar_guid, updated_metadata)
+
+
+URL_UNAVAILABLE = '[URL unavailable]'
+
+
 def add_seqera_routes(routes: web.RouteTableDef):
-    """Add Seqera route to 'routes' flask API."""
+    """Add Seqera routes to 'routes' flask API."""
 
     @routes.post('/seqera')
     async def seqera(request: web.Request) -> web.Response:
         """Main seqera submission entry point."""
-        email = get_email_from_request(request)
-        params = await request.json()
-
+        email, params, cloud_environment, dataset_config = await read_seqera_request(
+            request
+        )
         ar_guid = generate_ar_guid()
-        cloud_environment = get_and_check_cloud_environment(params)
 
         dataset = params['dataset']
         access_level = params['access_level']
         is_test = access_level == 'test'
 
-        dataset_config = check_dataset_and_group(
-            server_config=get_server_config(),
-            environment=cloud_environment,
-            dataset=dataset,
-            email=email,
-        )
-
-        if params['repository'].count('/') < 2:  # noqa: PLR2004
-            # Repository may be specified as 'repo' or 'popgen/repo'
-            owner, _, repo = params['repository'].rpartition('/')
-            if not owner:
-                owner = DEFAULT_GITHUB_ORGANISATION
-        else:
-            # ...or as a complete (but path-less) GitHub URL
-            url = await GithubUrl.parse(params['repository'])
-            if url.has_path():
-                raise ValueError('GitHub repository URL without file path required')
-            owner = url.owner
-            repo = url.repo
+        owner, repo = await parse_repository(params['repository'])
 
         check_allowed_owner_repo(owner, repo, dataset_config, dataset)
         commit = get_and_check_seqera_commit(params)
         apply_seqera_launch_options(params)
-        if not is_test:
-            if 'config_text' in params:
-                reason = f'--config LOCALFILE may not be used in {access_level}'
-                raise web.HTTPBadRequest(reason=reason)
 
-            on_main = await check_branch_contains_commit(repo, 'main', commit, owner)
-            if not on_main:
-                raise web.HTTPBadRequest(reason='Commit is not present on main branch')
-
-        if config_url := params.get('config_url'):
-            url = await GithubUrl.parse(config_url)
-
-            check_allowed_owner_repo(url.owner, url.repo, dataset_config, dataset)
-            await url.parse_path()
-            if not is_test:
-                on_main = await check_branch_contains_commit(
-                    url.repo, 'main', url.ref, url.owner
-                )
-                if not on_main:
-                    reason = 'Config URL is not present on main branch'
-                    raise web.HTTPBadRequest(reason=reason)
-
-            params['config_text'] = await get_file_at_commit(url)
+        await check_commit_on_main(owner, repo, commit, is_test)
+        await resolve_config(params, dataset_config, is_test)
 
         user_name, _ = email.split('@', 1)
         main_script = params.get('main_script')
@@ -137,7 +419,7 @@ def add_seqera_routes(routes: web.RouteTableDef):
             params['params'] = {AR_GUID_NAME: ar_guid}
 
         seqera = SeqeraApiClient(dataset, access_level)
-        workflow_id = seqera.launch_workflow(params)
+        workflow_id = seqera.launch_workflow(params, ar_guid)
 
         metadata = {
             AR_GUID_NAME: ar_guid,
@@ -150,22 +432,72 @@ def add_seqera_routes(routes: web.RouteTableDef):
             'script': main_script,
             'description': params.get('description'),
             'environment': cloud_environment,
-            'meta': {
-                'workflow_id': workflow_id,
-                'seqera_status': 'PENDING',
-            },
+            'meta': {'workflow_id': workflow_id, SEQERA_STATUS_KEY: CONFIG_PENDING},
         }
 
-        try:
-            where = f' at [{seqera.org_name} / {seqera.workspace_name}] workspace'
-            url = f'{seqera.server_url}/orgs/{seqera.org_name}/workspaces/{seqera.workspace_name}/watch/{workflow_id}'
-            metadata['batch_url'] = url
-        except (requests.HTTPError, KeyError):
-            where = ''
-            placeholder = 'URL unavailable'
-            url = f'[{placeholder}]'
-            metadata['batch_url'] = placeholder.upper()
+        where, url = workflow_location(seqera, workflow_id)
+        metadata['batch_url'] = url or BATCH_URL_UNAVAILABLE
 
         await log_submission_to_metamist(metadata)
 
-        return web.Response(text=f'Workflow {workflow_id} submitted{where}.\n{url}\n')
+        return web.Response(
+            text=f'Workflow {workflow_id} submitted{where}.\n{url or URL_UNAVAILABLE}\n'
+        )
+
+    @routes.post('/seqera/resume')
+    async def seqera_resume(request: web.Request) -> web.Response:
+        """Resume an original run."""
+        email, params, _, dataset_config = await read_seqera_request(request)
+
+        seqera = SeqeraApiClient(params['dataset'], params['access_level'])
+
+        submission_info = await resume_run(params, seqera, dataset_config)
+        workflow_id = submission_info['workflow_id']
+        where, url = workflow_location(seqera, workflow_id)
+
+        # The ar_guid is kept, so update its existing metamist entry.
+        await log_resume_to_metamist(
+            ar_guid=submission_info[AR_GUID_NAME],
+            workflow_id=workflow_id,
+            session_workflow_ids=submission_info['session_workflow_ids'],
+            email=email,
+            url=url,
+        )
+
+        return web.Response(
+            text=f'Workflow {workflow_id} resumed{where}.\n{url or URL_UNAVAILABLE}\n'
+        )
+
+    @routes.post('/seqera/relaunch')
+    async def seqera_relaunch(request: web.Request) -> web.Response:
+        """Relaunch an original run from scratch under a new ar_guid."""
+        email, params, cloud_environment, dataset_config = await read_seqera_request(
+            request
+        )
+
+        seqera = SeqeraApiClient(params['dataset'], params['access_level'])
+        submission_info = await relaunch_run(params, seqera, dataset_config, email)
+        workflow_id = submission_info['workflow_id']
+
+        metadata = {
+            AR_GUID_NAME: submission_info[AR_GUID_NAME],
+            'name': submission_info['run_name'],
+            'dataset': params['dataset'],
+            'user': email,
+            'accessLevel': params['access_level'],
+            'repo': submission_info['repo'],
+            'commit': submission_info['commit'],
+            'script': submission_info['main_script'],
+            'description': params.get('description'),
+            'environment': cloud_environment,
+            'meta': {'workflow_id': workflow_id, SEQERA_STATUS_KEY: CONFIG_PENDING},
+        }
+
+        where, url = workflow_location(seqera, workflow_id)
+        metadata['batch_url'] = url or BATCH_URL_UNAVAILABLE
+
+        await log_submission_to_metamist(metadata)
+
+        return web.Response(
+            text=f'Workflow {workflow_id} relaunched{where}.\n{url or URL_UNAVAILABLE}\n'
+        )
