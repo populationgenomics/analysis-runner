@@ -9,8 +9,8 @@ import os
 import random
 import urllib.parse
 import uuid
-from typing import Any, Self
 from http import HTTPStatus
+from typing import Any, Self
 
 import toml
 from aiohttp import ClientSession, web
@@ -532,7 +532,6 @@ def check_environment_variables(environment_variables: dict | None):
             'Some environment_variables values were not strings, got '
             + ', '.join(invalid_env_vars),
         )
-
 
 
 @retry(

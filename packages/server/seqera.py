@@ -1,9 +1,8 @@
-import urllib.parse
-
 import requests
 from aiohttp import web
 from seqera_api import SeqeraApiClient
 from util import (
+    GithubUrl,
     check_allowed_repos,
     check_branch_contains_commit,
     check_dataset_and_group,
