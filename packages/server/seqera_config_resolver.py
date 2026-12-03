@@ -33,7 +33,7 @@ MY_PROJECTS_QUERY = gql(
     """
     query MyProjects {
         myProjects {
-            id
+            name
         }
     }
     """
@@ -42,9 +42,9 @@ MY_PROJECTS_QUERY = gql(
 # This query pulls all the unresolved entries belonging to the input projects
 PENDING_ENTRIES_QUERY = gql(
     """
-    query PendingAnalysisRunners($projectIds: [Int!]!, $meta: JSON!) {
-        analysisRunners(
-            project: {in_: $projectIds}, configPath: {isnull: true}, meta: $meta
+    query PendingAnalysisRunners($projectNames: [String!]!, $meta: JSON!) {
+        analysisRunnerLogs(
+            project: {in_: $projectNames}, configPath: {isnull: true}, meta: $meta
         ) {
             arGuid
             accessLevel
@@ -76,20 +76,20 @@ UPDATE_ENTRY_MUTATION = gql(
 )
 
 
-def get_project_ids() -> list[int]:
+def get_project_names() -> list[str]:
     response = query(MY_PROJECTS_QUERY)
-    return [project['id'] for project in response['myProjects']]
+    return [project['name'] for project in response['myProjects']]
 
 
-def get_pending_entries(project_ids: list[int]) -> list[dict]:
+def get_pending_entries(project_names: list[str]) -> list[dict]:
     response = query(
         PENDING_ENTRIES_QUERY,
         {
-            'projectIds': project_ids,
+            'projectNames': project_names,
             'meta': {SEQERA_STATUS_KEY: {'eq': CONFIG_PENDING}},
         },
     )
-    return response['analysisRunners']
+    return response['analysisRunnerLogs']
 
 
 def write_config(ar_guid: str, config_text: str) -> str:
@@ -202,13 +202,13 @@ def resolve_entry(entry: dict, clients: dict[tuple, SeqeraApiClient]) -> bool:
 def main() -> None:
     logging.info('Starting Analysis Runner Config Resolver')
 
-    project_ids = get_project_ids()
-    if not project_ids:
+    project_names = get_project_names()
+    if not project_names:
         raise RuntimeError(
             'No Metamist project accessible for the Analysis Runner Config Resolver'
         )
 
-    pending_entries = get_pending_entries(project_ids)
+    pending_entries = get_pending_entries(project_names)
     job_timeout_timestamp = time.monotonic() + JOB_DEADLINE_SECONDS
     seqera_clients: dict[tuple, SeqeraApiClient] = {}
 
