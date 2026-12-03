@@ -1,9 +1,9 @@
-import requests
 import datetime
 import json
 import re
 from typing import Any
 
+import requests
 from aiohttp import web
 from seqera_api import (
     BATCH_URL_UNAVAILABLE,
@@ -53,6 +53,20 @@ def check_allowed_owner_repo(owner: str, repo: str, dataset_config: dict, datase
     check_allowed_repos(dataset_config=dataset_config, repo=repo, dataset=dataset)
 
 
+async def parse_repository(repository: str) -> tuple[str, str]:
+    """Get the (owner, repo) of a pipeline repository."""
+    if repository.count('/') < 2:  # noqa: PLR2004
+        # Repository may be specified as 'repo' or 'popgen/repo'
+        owner, _, repo = repository.rpartition('/')
+        return owner or DEFAULT_GITHUB_ORGANISATION, repo
+
+    # ...or as a complete (but path-less) GitHub URL
+    url = await GithubUrl.parse(repository)
+    if url.has_path():
+        raise ValueError('GitHub repository URL without file path required')
+    return url.owner, url.repo
+
+
 SYNTAX_PARSERS = ('v1', 'v2')
 DEFAULT_SYNTAX_PARSER = 'v2'
 
@@ -92,13 +106,33 @@ async def read_seqera_request(request: web.Request) -> tuple[str, dict, str, dic
 async def check_commit_on_main(owner: str, repo: str, commit: str, is_test: bool):
     """Unless at test, the commit must be on the main branch."""
     if not is_test:
-        if 'config_text' in params:
-            reason = f'--config LOCALFILE may not be used in {access_level}'
-            raise web.HTTPBadRequest(reason=reason)
-
         on_main = await check_branch_contains_commit(repo, 'main', commit, owner)
         if not on_main:
             raise web.HTTPBadRequest(reason='Commit is not present on main branch')
+
+
+async def resolve_config(
+    params: dict, dataset_config: dict, dataset: str, is_test: bool
+) -> None:
+    """Validate --config, and fetch a config URL into config_text."""
+    if not is_test and 'config_text' in params:
+        reason = f'--config LOCALFILE may not be used in {params["access_level"]}'
+        raise web.HTTPBadRequest(reason=reason)
+
+    if config_url := params.get('config_url'):
+        url = await GithubUrl.parse(config_url)
+
+        check_allowed_owner_repo(url.owner, url.repo, dataset_config, dataset)
+        await url.parse_path()
+        if not is_test:
+            on_main = await check_branch_contains_commit(
+                url.repo, 'main', url.ref, url.owner
+            )
+            if not on_main:
+                reason = 'Config URL is not present on main branch'
+                raise web.HTTPBadRequest(reason=reason)
+
+        params['config_text'] = await get_file_at_commit(url)
 
 
 def workflow_location(
@@ -156,12 +190,12 @@ async def check_source_pipeline(
     """
     Revalidate the original run's pipeline
     """
-    owner, repo, _, _ = parse_github_url(pipeline)
-    check_allowed_repos(
-        dataset_config=dataset_config, repo=repo, dataset=params['dataset']
+    url = await GithubUrl.parse(pipeline)
+    check_allowed_owner_repo(url.owner, url.repo, dataset_config, params['dataset'])
+    await check_commit_on_main(
+        url.owner, url.repo, commit, params['access_level'] == 'test'
     )
-    await check_commit_on_main(owner, repo, commit, params['access_level'] == 'test')
-    return repo
+    return url.repo
 
 
 def submit_from_source_launch(
@@ -189,7 +223,6 @@ def submit_from_source_launch(
         'resume': resume,
         'runName': run_name,
         'paramsText': json.dumps(run_params),
-        # TODO: config_url (standard/full --config) is not handled yet and is ignored.
         'configText': params.get('config_text', source_launch.get('configText')),
     }
     if resume:
@@ -248,6 +281,9 @@ async def resume_run(
     await check_source_pipeline(
         source_launch['pipeline'], commit, params, dataset_config
     )
+    await resolve_config(
+        params, dataset_config, params['dataset'], params['access_level'] == 'test'
+    )
 
     run_name = source_workflow['runName']
     if source_workflow.get('resume'):
@@ -289,6 +325,9 @@ async def relaunch_run(
     commit = source_launch.get('resumeCommitId') or source_launch['revision']
     repo = await check_source_pipeline(
         source_launch['pipeline'], commit, params, dataset_config
+    )
+    await resolve_config(
+        params, dataset_config, params['dataset'], params['access_level'] == 'test'
     )
 
     ar_guid = generate_ar_guid()
@@ -364,46 +403,14 @@ def add_seqera_routes(routes: web.RouteTableDef):
         access_level = params['access_level']
         is_test = access_level == 'test'
 
-        if params['repository'].count('/') < 2:  # noqa: PLR2004
-            # Repository may be specified as 'repo' or 'popgen/repo'
-            owner, _, repo = params['repository'].rpartition('/')
-            if not owner:
-                owner = DEFAULT_GITHUB_ORGANISATION
-        else:
-            # ...or as a complete (but path-less) GitHub URL
-            url = await GithubUrl.parse(params['repository'])
-            if url.has_path():
-                raise ValueError('GitHub repository URL without file path required')
-            owner = url.owner
-            repo = url.repo
+        owner, repo = await parse_repository(params['repository'])
 
         check_allowed_owner_repo(owner, repo, dataset_config, dataset)
         commit = get_and_check_seqera_commit(params)
         apply_seqera_launch_options(params)
-        if not is_test:
-            if 'config_text' in params:
-                reason = f'--config LOCALFILE may not be used in {access_level}'
-                raise web.HTTPBadRequest(reason=reason)
 
-            on_main = await check_branch_contains_commit(repo, 'main', commit, owner)
-            if not on_main:
-                raise web.HTTPBadRequest(reason='Commit is not present on main branch')
         await check_commit_on_main(owner, repo, commit, is_test)
-
-        if config_url := params.get('config_url'):
-            url = await GithubUrl.parse(config_url)
-
-            check_allowed_owner_repo(url.owner, url.repo, dataset_config, dataset)
-            await url.parse_path()
-            if not is_test:
-                on_main = await check_branch_contains_commit(
-                    url.repo, 'main', url.ref, url.owner
-                )
-                if not on_main:
-                    reason = 'Config URL is not present on main branch'
-                    raise web.HTTPBadRequest(reason=reason)
-
-            params['config_text'] = await get_file_at_commit(url)
+        await resolve_config(params, dataset_config, dataset, is_test)
 
         user_name, _ = email.split('@', 1)
         main_script = params.get('main_script')
