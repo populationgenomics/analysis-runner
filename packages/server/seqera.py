@@ -111,10 +111,9 @@ async def check_commit_on_main(owner: str, repo: str, commit: str, is_test: bool
             raise web.HTTPBadRequest(reason='Commit is not present on main branch')
 
 
-async def resolve_config(
-    params: dict, dataset_config: dict, dataset: str, is_test: bool
-) -> None:
+async def resolve_config(params: dict, dataset_config: dict, is_test: bool) -> None:
     """Validate --config, and fetch a config URL into config_text."""
+    dataset = params['dataset']
     if not is_test and 'config_text' in params:
         reason = f'--config LOCALFILE may not be used in {params["access_level"]}'
         raise web.HTTPBadRequest(reason=reason)
@@ -271,7 +270,7 @@ async def resume_run(
         )
 
     # resumeCommitId makes the new run use the same commit as the original run.
-    # If it is empty, the original run possibly failed before the workflow started.
+    # If it is empty, the original run probably failed before the workflow started.
     commit = source_launch.get('resumeCommitId')
     if not commit:
         raise web.HTTPBadRequest(
@@ -281,9 +280,7 @@ async def resume_run(
     await check_source_pipeline(
         source_launch['pipeline'], commit, params, dataset_config
     )
-    await resolve_config(
-        params, dataset_config, params['dataset'], params['access_level'] == 'test'
-    )
+    await resolve_config(params, dataset_config, params['access_level'] == 'test')
 
     run_name = source_workflow['runName']
     if source_workflow.get('resume'):
@@ -326,9 +323,7 @@ async def relaunch_run(
     repo = await check_source_pipeline(
         source_launch['pipeline'], commit, params, dataset_config
     )
-    await resolve_config(
-        params, dataset_config, params['dataset'], params['access_level'] == 'test'
-    )
+    await resolve_config(params, dataset_config, params['access_level'] == 'test')
 
     ar_guid = generate_ar_guid()
 
@@ -410,7 +405,7 @@ def add_seqera_routes(routes: web.RouteTableDef):
         apply_seqera_launch_options(params)
 
         await check_commit_on_main(owner, repo, commit, is_test)
-        await resolve_config(params, dataset_config, dataset, is_test)
+        await resolve_config(params, dataset_config, is_test)
 
         user_name, _ = email.split('@', 1)
         main_script = params.get('main_script')
