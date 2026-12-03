@@ -7,7 +7,6 @@ import os
 import random
 import urllib.parse
 import uuid
-from http import HTTPStatus
 from typing import Any, Self
 
 import toml
@@ -67,20 +66,6 @@ def get_server_config() -> dict:
     raise web.HTTPInternalServerError(reason='Failed to read server-config secret')
 
 
-# cache the result for 60 seconds, so we can call this function multiple times
-@ttl_cache(maxsize=1, ttl=600)
-def get_seqera_config() -> dict:
-    config = os.getenv('SEQERA_PLATFORM_CONFIG')
-    if config is None:
-        config = read_secret(ANALYSIS_RUNNER_PROJECT_ID, 'seqera-platform-config')
-    if config is None:
-        raise web.HTTPInternalServerError(
-            reason='Failed to read seqera-platform-config secret'
-        )
-
-    return json.loads(config)
-
-
 @ttl_cache(maxsize=1, ttl=60)
 def get_github_token() -> str:
     """Get the GitHub token from the secret manager. In theory we could allow this
@@ -92,16 +77,6 @@ def get_github_token() -> str:
         raise web.HTTPInternalServerError(reason='Failed to read github-token secret')
 
     return github_token
-
-
-def read_ar_secret(secret_name: str) -> str:
-    """Read a secret stored in the analysis-runner project."""
-    value = read_secret(ANALYSIS_RUNNER_PROJECT_ID, secret_name)
-    if value is None:
-        raise web.HTTPInternalServerError(
-            reason='Failed to read analysis-runner secret'
-        )
-    return value
 
 
 def get_email_from_request(request: web.Request) -> str:
@@ -522,56 +497,3 @@ def check_environment_variables(environment_variables: dict | None):
             'Some environment_variables values were not strings, got '
             + ', '.join(invalid_env_vars),
         )
-
-
-@retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential_jitter(
-        initial=1,
-        jitter=1,
-    ),
-    retry=retry_if_exception_type(ServiceException),
-)
-async def _create_metamist_log(m_log: dict[str, Any]) -> None:
-    await asyncio.to_thread(AnalysisRunnerApi().create_analysis_runner_log, **m_log)
-
-
-async def log_submission_to_metamist(metadata: dict) -> None:
-    """
-    Record the submission in Metamist. Retry on errors
-    """
-    project = metadata['dataset']
-    if metadata['accessLevel'] == 'test':
-        project += '-test'
-
-    ar_guid = str(metadata.get(AR_GUID_NAME))
-    metamist_log = {
-        'project': project,
-        'ar_guid': ar_guid,
-        'access_level': str(metadata.get('accessLevel')),
-        'repository': str(metadata.get('repo')),
-        'commit': str(metadata.get('commit')),
-        'script': str(metadata.get('script')),
-        'description': str(metadata.get('description')),
-        'driver_image': str(metadata.get('driverImage')),
-        'config_path': str(metadata.get('configPath')),
-        'environment': str(metadata.get('environment')),
-        'batch_url': str(metadata.get('batch_url')),
-        'submitting_user': str(metadata.get('user')),
-        'output_path': str(metadata.get('output')),
-        'request_body': metadata.get('meta', {}) or {},
-        'hail_version': str(metadata.get('hailVersion')),
-        'cwd': str(metadata.get('cwd')),
-    }
-    try:
-        await _create_metamist_log(metamist_log)
-    except Exception as e:
-        # A 409 indicates that a previous attempt has inserted the entry
-        if not (isinstance(e, ApiException) and e.status == HTTPStatus.CONFLICT):
-            logging.exception(
-                f'Failed to create analysis-runner log in metamist for {ar_guid}, '
-                f'AR record: {json.dumps(metamist_log, default=str)}',
-            )
-            return
-
-    logging.info(f'Created analysis-runner log in metamist for {ar_guid}')
