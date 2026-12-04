@@ -20,9 +20,9 @@ elif component == 'web':
     from components.web import create_web_resources
 
     create_web_resources()
-elif component == 'config-resolver':
-    from components.config_resolver import create_config_resolver_resources
+elif component == 'scheduled-job':
+    from components.scheduled_job import create_scheduled_job_resources
 
-    create_config_resolver_resources()
+    create_scheduled_job_resources()
 else:
     raise ValueError(f'Unknown component {component!r}')

@@ -140,7 +140,7 @@ def update_metamist_entry(
     if reason is not None:
         # This error format is used for alerting
         logging.error(
-            f'Analysis Runner Config Resolver: Seqera submission config not resolved for {ar_guid}: {reason}'
+            f'Analysis Runner Scheduled Job: Seqera submission config not resolved for {ar_guid}: {reason}'
         )
 
 
@@ -200,12 +200,12 @@ def resolve_entry(entry: dict, clients: dict[tuple, SeqeraApiClient]) -> bool:
 
 
 def main() -> None:
-    logging.info('Starting Analysis Runner Config Resolver')
+    logging.info('Starting Analysis Runner Scheduled Job')
 
     project_names = get_project_names()
     if not project_names:
         raise RuntimeError(
-            'No Metamist project accessible for the Analysis Runner Config Resolver'
+            'No Metamist project accessible for the Analysis Runner Scheduled Job'
         )
 
     pending_entries = get_pending_entries(project_names)

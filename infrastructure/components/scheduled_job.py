@@ -1,5 +1,6 @@
 """
-Cloud Run Job to resolve Seqera workflow configs in Metamist.
+Analysis Runner scheduled Cloud Run Job. Currently resolves Seqera workflow configs
+in Metamist.
 Deployed as its own stack, after the server stack, which owns the config bucket and
 the secrets.
 """
@@ -18,30 +19,31 @@ CPG_CONFIG_BUCKET = config.require('cpg_config_bucket')
 # server_image_tag is injected in deploy GHA,
 SERVER_IMAGE_TAG = config.require('server_image_tag')
 
-SECRET_NAMES: list[str] = config.require_object('config_resolver_secrets')
-JOB_ENV_VARIABLES: dict[str, str] = config.get_object('config_resolver_env') or {}
+SECRET_NAMES: list[str] = config.require_object('scheduled_job_secrets')
+JOB_ENV_VARIABLES: dict[str, str] = config.get_object('scheduled_job_env') or {}
 
-CONFIG_RESOLVER = 'config-resolver'
+SCHEDULED_JOB = 'scheduled-job'
 
 NOTIFICATION_CHANNEL = config.require('notification_channel')
+# Must match the log message in packages/server/scheduled_job.py
 UNRESOLVED_LOG_TEXT = (
-    'Analysis Runner Config Resolver: Seqera submission config not resolved for'
+    'Analysis Runner Scheduled Job: Seqera submission config not resolved for'
 )
 
 
-def create_config_resolver_resources() -> dict[str, pulumi.Resource]:
+def create_scheduled_job_resources() -> dict[str, pulumi.Resource]:
     job_sa = gcp.serviceaccount.Account(
-        f'{CONFIG_RESOLVER}-sa',
-        account_id=CONFIG_RESOLVER,
+        f'{SCHEDULED_JOB}-sa',
+        account_id=SCHEDULED_JOB,
         project=PROJECT,
-        display_name=CONFIG_RESOLVER,
-        description='Cloud run job to resolve Analysis Runner configs',
+        display_name=SCHEDULED_JOB,
+        description='Analysis Runner scheduled Cloud Run job',
     )
     job_member = job_sa.email.apply(lambda e: f'serviceAccount:{e}')
 
     # Resolved configs are written to the config bucket
     gcp.storage.BucketIAMMember(
-        f'cpg-config-{CONFIG_RESOLVER}-viewer-and-creator',
+        f'cpg-config-{SCHEDULED_JOB}-viewer-and-creator',
         bucket=CPG_CONFIG_BUCKET,
         role=f'organizations/{ORG_ID}/roles/StorageViewerAndCreator',
         member=job_member,
@@ -51,7 +53,7 @@ def create_config_resolver_resources() -> dict[str, pulumi.Resource]:
     # Seqera-platform-config managed in cpg-infra.
     secret_accessors = [
         gcp.secretmanager.SecretIamMember(
-            f'{secret_name}-{CONFIG_RESOLVER}-accessor',
+            f'{secret_name}-{SCHEDULED_JOB}-accessor',
             project=PROJECT,
             secret_id=secret_name,
             role='roles/secretmanager.secretAccessor',
@@ -61,8 +63,8 @@ def create_config_resolver_resources() -> dict[str, pulumi.Resource]:
     ]
 
     job = gcp.cloudrunv2.Job(
-        CONFIG_RESOLVER,
-        name=CONFIG_RESOLVER,
+        SCHEDULED_JOB,
+        name=SCHEDULED_JOB,
         location=REGION,
         project=PROJECT,
         deletion_protection=False,
@@ -77,7 +79,7 @@ def create_config_resolver_resources() -> dict[str, pulumi.Resource]:
                     gcp.cloudrunv2.JobTemplateTemplateContainerArgs(
                         # The server image also contains the job
                         image=f'{REGION}-docker.pkg.dev/{PROJECT}/images/server:{SERVER_IMAGE_TAG}',
-                        commands=['python', 'seqera_config_resolver.py'],
+                        commands=['python', 'scheduled_job.py'],
                         envs=[
                             gcp.cloudrunv2.JobTemplateTemplateContainerEnvArgs(
                                 name='CONFIG_PATH_PREFIX',
@@ -105,15 +107,15 @@ def create_config_resolver_resources() -> dict[str, pulumi.Resource]:
     )
 
     scheduler_sa = gcp.serviceaccount.Account(
-        f'{CONFIG_RESOLVER}-scheduler-sa',
-        account_id=f'{CONFIG_RESOLVER}-scheduler',
+        f'{SCHEDULED_JOB}-scheduler-sa',
+        account_id=f'{SCHEDULED_JOB}-scheduler',
         project=PROJECT,
-        display_name=f'{CONFIG_RESOLVER}-scheduler',
-        description='Runs the Analysis Runner Config Resolver job on schedule',
+        display_name=f'{SCHEDULED_JOB}-scheduler',
+        description='Runs the Analysis Runner scheduled job on schedule',
     )
 
     gcp.cloudrunv2.JobIamMember(
-        f'{CONFIG_RESOLVER}-scheduler-executor',
+        f'{SCHEDULED_JOB}-scheduler-executor',
         project=PROJECT,
         location=REGION,
         name=job.name,
@@ -121,14 +123,14 @@ def create_config_resolver_resources() -> dict[str, pulumi.Resource]:
         member=scheduler_sa.email.apply(lambda e: f'serviceAccount:{e}'),
     )
 
-    is_paused = config.get_bool('config_resolver_paused') or False
+    is_paused = config.get_bool('scheduled_job_paused') or False
 
     scheduler = gcp.cloudscheduler.Job(
-        f'{CONFIG_RESOLVER}-scheduler',
-        name=CONFIG_RESOLVER,
+        f'{SCHEDULED_JOB}-scheduler',
+        name=SCHEDULED_JOB,
         project=PROJECT,
         region=REGION,
-        description='Runs the Analysis Runner Config Resolver job',
+        description='Runs the Analysis Runner scheduled job',
         schedule='*/5 * * * *',  # runs every 5 mins
         time_zone='UTC',
         paused=is_paused,
@@ -151,11 +153,11 @@ def create_config_resolver_resources() -> dict[str, pulumi.Resource]:
     unresolved_alert, failed_runs_alert = _create_alerts(job)
 
     return {
-        f'{CONFIG_RESOLVER}_sa': job_sa,
-        f'{CONFIG_RESOLVER}_job': job,
-        f'{CONFIG_RESOLVER}_scheduler': scheduler,
-        f'{CONFIG_RESOLVER}_unresolved_alert': unresolved_alert,
-        f'{CONFIG_RESOLVER}_failed_runs_alert': failed_runs_alert,
+        f'{SCHEDULED_JOB}_sa': job_sa,
+        f'{SCHEDULED_JOB}_job': job,
+        f'{SCHEDULED_JOB}_scheduler': scheduler,
+        f'{SCHEDULED_JOB}_unresolved_alert': unresolved_alert,
+        f'{SCHEDULED_JOB}_failed_runs_alert': failed_runs_alert,
     }
 
 
@@ -170,8 +172,8 @@ def _create_alerts(
 
     # Counts the unresolved configs the job gave up on
     unresolved_metric = gcp.logging.Metric(
-        f'{CONFIG_RESOLVER}-unresolved-metric',
-        name=f'{CONFIG_RESOLVER}-unresolved',
+        f'{SCHEDULED_JOB}-unresolved-metric',
+        name=f'{SCHEDULED_JOB}-unresolved',
         project=PROJECT,
         description='Analysis Runner Seqera submissions whose config could not be resolved',
         filter=job_logs_filter.apply(
@@ -184,9 +186,9 @@ def _create_alerts(
     )
 
     unresolved_alert = gcp.monitoring.AlertPolicy(
-        f'{CONFIG_RESOLVER}-unresolved-alert',
+        f'{SCHEDULED_JOB}-unresolved-alert',
         project=PROJECT,
-        display_name='Analysis Runner Config Resolver: unresolved configs',
+        display_name='Analysis Runner Scheduled Job: unresolved configs',
         combiner='OR',
         notification_channels=[NOTIFICATION_CHANNEL],
         conditions=[
@@ -223,14 +225,14 @@ def _create_alerts(
         ),
         documentation=gcp.monitoring.AlertPolicyDocumentationArgs(
             subject=(
-                'Analysis Runner Config Resolver (${resource.label.project_id}): '
+                'Analysis Runner Scheduled Job (${resource.label.project_id}): '
                 'unresolved Seqera submissions'
             ),
             mime_type='text/markdown',
-            # the resolver job retries upto 2h before giving up on an entry
+            # the scheduled job retries upto 2h before giving up on an entry
             content=job_logs_filter.apply(
                 lambda f: (
-                    'The Analysis Runner config resolver could not resolve one or more Seqera submissions for 2h.\n\n'
+                    'The Analysis Runner scheduled job could not resolve one or more Seqera submissions for 2h.\n\n'
                     'Check for matching log entries starting incident start time in Logs Explorer:\n\n'
                     f'```\n{f}\ntextPayload:"{UNRESOLVED_LOG_TEXT}"\n```'
                 )
@@ -238,12 +240,12 @@ def _create_alerts(
         ),
     )
 
-    # Triggers an alert if the Config resolver job keeps on failing
+    # Triggers an alert if the scheduled job keeps on failing
     # Alert will trigger if it had continuously failed over 30 mins
     failed_runs_alert = gcp.monitoring.AlertPolicy(
-        f'{CONFIG_RESOLVER}-failed-runs-alert',
+        f'{SCHEDULED_JOB}-failed-runs-alert',
         project=PROJECT,
-        display_name='Analysis Runner Config Resolver: job keeps failing',
+        display_name='Analysis Runner Scheduled Job: job keeps failing',
         combiner='OR',
         notification_channels=[NOTIFICATION_CHANNEL],
         conditions=[
@@ -276,9 +278,9 @@ def _create_alerts(
             notification_prompts=['OPENED', 'CLOSED'],
         ),
         documentation=gcp.monitoring.AlertPolicyDocumentationArgs(
-            subject='Analysis Runner Config Resolver: job keeps failing',
+            subject='Analysis Runner Scheduled Job: job keeps failing',
             mime_type='text/markdown',
-            content='Every config resolver run in the last 30 min failed.',
+            content='Every scheduled job run in the last 30 min failed.',
         ),
     )
 
