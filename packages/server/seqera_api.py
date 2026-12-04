@@ -1,4 +1,6 @@
-# Also used by the Seqera config resolver job, which runs without Hail: don't import util.py.
+# Also used by the scheduled job (scheduled_job.py), which runs without the server's
+# env (DRIVER_IMAGE, MEMBERS_CACHE_LOCATION) in util.py.
+
 import json
 import os
 
