@@ -123,17 +123,61 @@ jobs:
       name: "Set up Cloud SDK"
       uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-    # TODO (smoke-test server): deploy to server-test via `candidate`, smoke test, then promote.
-    # Pulumi updates the cloud run template to point to the latest image.
-    - name: "point latest at the new images"
+    - name: "Install uv"
+      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+
+    # prepare for smoke-test
+    - name: "add prod tag"
+      run: |
+        gcloud artifacts docker tags add $DRIVER_IMAGE:$IMAGE_TAG $DRIVER_IMAGE:prod
+        gcloud artifacts docker tags add $SERVER_IMAGE:$IMAGE_TAG $SERVER_IMAGE:prod
+
+    # Deploy changes to the smoke-test server
+    - name: "pulumi up (production, server-test)"
+      uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
+      with:
+        command: up
+        work-dir: ./infrastructure
+        stack-name: production
+        cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
+      env:
+        PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+        PULUMI_SKIP_CHECKPOINTS: true
+
+    # 2. Smoke test: submit a test batch to server-test and wait for it.
+    - name: "smoke test (server-test)"
+      run: |
+        URL=$(gcloud run services describe server-test --region australia-southeast1 --platform managed --format "value(status.url)")
+        TOKEN=$(gcloud auth print-identity-token --impersonate-service-account="server-deploy@analysis-runner.iam.gserviceaccount.com" --audiences="$URL" --include-email)
+
+        req_obj='{"output": "ci-test-batch/v42", "dataset": "fewgenomes", "accessLevel": "test", "repo": "analysis-runner", "commit": "${{ github.sha }}", "cwd": "packages/analysis-runner/tests", "script": ["./main.py"], "description": "analysis-runner-test", "wait": true}'
+
+        # sometimes the container takes about 3-4 minutes to load the first time
+        # this causes a timeout because we're waiting, so we retry a few times
+        exit_status=0
+        for i in {1..3}; do
+            curl --fail --silent --show-error -X POST \
+                -H "Authorization: Bearer $TOKEN" \
+                -H "Content-Type:application/json" \
+                -d "$req_obj" \
+                $URL && break || { exit_status=$?; sleep 5; }
+
+            if [ $i -eq 3 ]; then
+                echo "Failed to submit test batch"
+                exit $exit_status
+            fi
+
+            echo "Retrying due to curl exit status: $exit_status ..."
+        done
+
+    # 3.  Add `latest` tag for Pulumi deployment.
+    - name: "add latest tag"
       run: |
         gcloud artifacts docker tags add $DRIVER_IMAGE:$IMAGE_TAG $DRIVER_IMAGE:latest
         gcloud artifacts docker tags add $SERVER_IMAGE:$IMAGE_TAG $SERVER_IMAGE:latest
 
-    - name: "Install uv"
-      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
-
-    - name: "pulumi up (production)"
+    # Finally deploy changes to the production server.
+    - name: "pulumi up (production, server)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
         command: up

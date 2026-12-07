@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import pulumi
 import pulumi_gcp as gcp
-from infra_util import member_resource_name, resolve_image
+from infra_util import DEPLOY_TAG, member_resource_name, resolve_image
 
 gcp_config = pulumi.Config('gcp')
 PROJECT = gcp_config.require('project')
@@ -28,7 +28,7 @@ class ServerSpec:
     memory: str
     timeout: str
     service_max_instances: int | None = None
-
+    deploy_tag: str = DEPLOY_TAG
     env: dict[str, str] | None = None
 
 
@@ -139,24 +139,28 @@ def create_server_resources(
             )
         )
 
-    # Deploy the image the DEPLOY_TAG points to
+    # Each service deploys the image its deploy_tag points to.
     # The driver image is built and tagged together with the server image,
     # so its tag is the server image's build tag.
-    server_docker_image = resolve_image(images_repo, 'server')
-    server_image = server_docker_image.self_link
-    driver_image = server_docker_image.tags.apply(
-        lambda tags: (
-            f'{REGION}-docker.pkg.dev/{PROJECT}/images/driver:{_build_tag(tags)}'
+    images: dict[str, tuple[pulumi.Output[str], pulumi.Output[str]]] = {}
+    for deploy_tag in {spec.deploy_tag for spec in AR_SERVERS}:
+        server_docker_image = resolve_image(images_repo, 'server', deploy_tag)
+        images[deploy_tag] = (
+            server_docker_image.self_link,
+            server_docker_image.tags.apply(
+                lambda tags: (
+                    f'{REGION}-docker.pkg.dev/{PROJECT}/images/driver:{_build_tag(tags)}'
+                )
+            ),
         )
-    )
 
     # Create cloud run services
     services = {
         spec.name: _create_cloud_run_server(
             spec,
             server_sa,
-            server_image=server_image,
-            driver_image=driver_image,
+            server_image=images[spec.deploy_tag][0],
+            driver_image=images[spec.deploy_tag][1],
             server_config_secret=secrets[SERVER_CONFIG_SECRET],
             depends_on=secret_accessors,
         )
