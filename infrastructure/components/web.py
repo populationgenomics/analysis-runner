@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pulumi
 import pulumi_gcp as gcp
-from infra_util import member_resource_name
+from infra_util import member_resource_name, resolve_image
 
 gcp_config = pulumi.Config('gcp')
 PROJECT = gcp_config.require('project')
@@ -16,11 +16,6 @@ config = pulumi.Config()
 PROJECT_NUMBER = config.require('project_number')
 MEMBERS_CACHE_BUCKET = config.require('members_cache_bucket')
 IAP_ACCESSORS: list[str] = config.require_object('iap_accessors')
-WEB_IMAGE_TAG = config.get('web_image_tag')
-
-# web_image_tag is injected in deploy GHA
-if not WEB_IMAGE_TAG:
-    raise ValueError('Missing web_image_tag config')
 
 
 @dataclass(frozen=True)
@@ -43,6 +38,7 @@ WEB_PROXIES = [WebProxySpec(**spec) for spec in config.require_object('web_proxi
 
 
 def create_web_resources(
+    images_repo: gcp.artifactregistry.Repository,
     server_config_secret: gcp.secretmanager.Secret,
     members_cache_bucket: gcp.storage.Bucket | None = None,
 ) -> dict[str, pulumi.Resource] | None:
@@ -99,8 +95,11 @@ def create_web_resources(
             'tls_policy': tls_policy,
         }
 
+        # Deploy the image the DEPLOY_TAG points to
+        web_image = resolve_image(images_repo, 'web').self_link
+
         for spec in WEB_PROXIES:
-            resources.update(_create_web_proxy(spec, web_sa, tls_policy))
+            resources.update(_create_web_proxy(spec, web_sa, tls_policy, web_image))
         return resources
     return None
 
@@ -109,6 +108,7 @@ def _create_web_proxy(
     spec: WebProxySpec,
     web_sa: gcp.serviceaccount.Account,
     tls_policy: gcp.compute.SSLPolicy,
+    web_image: pulumi.Output[str],
 ) -> dict[str, pulumi.Resource]:
     spec_name = spec.name
 
@@ -173,7 +173,7 @@ def _create_web_proxy(
             containers=[
                 gcp.cloudrunv2.ServiceTemplateContainerArgs(
                     name=spec.container_name,
-                    image=f'{REGION}-docker.pkg.dev/{PROJECT}/images/web:{WEB_IMAGE_TAG}',
+                    image=web_image,
                     envs=[
                         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                             name='BUCKET_SUFFIX', value=spec_name

@@ -2,11 +2,12 @@
 Analysis-runner server
 """
 
+import re
 from dataclasses import dataclass
 
 import pulumi
 import pulumi_gcp as gcp
-from infra_util import member_resource_name
+from infra_util import member_resource_name, resolve_image
 
 gcp_config = pulumi.Config('gcp')
 PROJECT = gcp_config.require('project')
@@ -16,12 +17,6 @@ config = pulumi.Config()
 
 CPG_CONFIG_BUCKET = config.require('cpg_config_bucket')
 ORG_ID = config.require('org_id')
-SERVER_IMAGE_TAG = config.get('server_image_tag')
-
-# server_image_tag is injected in deploy GHA
-if not SERVER_IMAGE_TAG:
-    raise ValueError('Missing server_image_tag config')
-
 # Custom org role: read objects, and create new ones without overwriting.
 STORAGE_VIEWER_AND_CREATOR = f'organizations/{ORG_ID}/roles/StorageViewerAndCreator'
 
@@ -43,9 +38,21 @@ MEMBERS_CACHE_BUCKET = config.require('members_cache_bucket')
 SERVER_SECRETS: list[str] = config.require_object('server_secrets')
 
 SERVER_CONFIG_SECRET = 'server-config'  # noqa: S105 - secret name, not a value
+BUILD_TAG_PATTERN = re.compile(r'[0-9a-f]{40}-hail-[0-9a-f]{40}')
+
+
+def _build_tag(tags: list[str]) -> str:
+
+    build_tags = [t for t in tags if BUILD_TAG_PATTERN.fullmatch(t)]
+    if len(build_tags) != 1:
+        raise ValueError(
+            f'server image has more than one <ar_sha>-hail-<hail_sha> build tag'
+        )
+    return build_tags[0]
 
 
 def create_server_resources(
+    images_repo: gcp.artifactregistry.Repository,
     members_cache_bucket: gcp.storage.Bucket | None = None,
 ) -> dict[str, pulumi.Resource]:
 
@@ -132,11 +139,24 @@ def create_server_resources(
             )
         )
 
+    # Deploy the image the DEPLOY_TAG points to
+    # The driver image is built and tagged together with the server image,
+    # so its tag is the server image's build tag.
+    server_docker_image = resolve_image(images_repo, 'server')
+    server_image = server_docker_image.self_link
+    driver_image = server_docker_image.tags.apply(
+        lambda tags: (
+            f'{REGION}-docker.pkg.dev/{PROJECT}/images/driver:{_build_tag(tags)}'
+        )
+    )
+
     # Create cloud run services
     services = {
         spec.name: _create_cloud_run_server(
             spec,
             server_sa,
+            server_image=server_image,
+            driver_image=driver_image,
             server_config_secret=secrets[SERVER_CONFIG_SECRET],
             depends_on=secret_accessors,
         )
@@ -178,6 +198,8 @@ def create_server_resources(
 def _create_cloud_run_server(
     spec: ServerSpec,
     server_sa: gcp.serviceaccount.Account,
+    server_image: pulumi.Output[str],
+    driver_image: pulumi.Output[str],
     server_config_secret: gcp.secretmanager.Secret,
     depends_on: list[pulumi.Resource],
 ) -> gcp.cloudrunv2.Service:
@@ -203,11 +225,11 @@ def _create_cloud_run_server(
             containers=[
                 gcp.cloudrunv2.ServiceTemplateContainerArgs(
                     name='server-1',
-                    image=f'{REGION}-docker.pkg.dev/{PROJECT}/images/server:{SERVER_IMAGE_TAG}',
+                    image=server_image,
                     envs=[
                         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                             name='DRIVER_IMAGE',
-                            value=f'{REGION}-docker.pkg.dev/{PROJECT}/images/driver:{SERVER_IMAGE_TAG}',
+                            value=driver_image,
                         ),
                         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                             name='MEMBERS_CACHE_LOCATION',
