@@ -1,24 +1,15 @@
 """
 Analysis-runner infrastructure.
-Each component is maintained using a separate stack.
-The common (shared by server and web), contains resources common to both server and web.
 """
 
-import pulumi
+from components.common import create_common_resources
+from components.server import SERVER_CONFIG_SECRET, create_server_resources
+from components.web import create_web_resources
 
-component = pulumi.Config().require('component')
+common = create_common_resources()
 
-if component == 'common':
-    from components.common import create_common_resources
-
-    create_common_resources()
-elif component == 'server':
-    from components.server import create_server_resources
-
-    create_server_resources()
-elif component == 'web':
-    from components.web import create_web_resources
-
-    create_web_resources()
-else:
-    raise ValueError(f'Unknown component {component!r}')
+server = create_server_resources(members_cache_bucket=common.get('members_cache_bucket'))
+create_web_resources(
+    server_config_secret=server[SERVER_CONFIG_SECRET],
+    members_cache_bucket=common.get('members_cache_bucket'),
+)

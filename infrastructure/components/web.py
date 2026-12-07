@@ -42,7 +42,10 @@ class WebProxySpec:
 WEB_PROXIES = [WebProxySpec(**spec) for spec in config.require_object('web_proxies')]
 
 
-def create_web_resources() -> dict[str, pulumi.Resource] | None:
+def create_web_resources(
+    server_config_secret: gcp.secretmanager.Secret,
+    members_cache_bucket: gcp.storage.Bucket | None = None,
+) -> dict[str, pulumi.Resource] | None:
     if WEB_PROXIES:
         web_sa = gcp.serviceaccount.Account(
             'web-server-sa',
@@ -60,21 +63,22 @@ def create_web_resources() -> dict[str, pulumi.Resource] | None:
             opts=pulumi.ResourceOptions(protect=True),
         )
 
-        # Bucket is created in the common stack, the web server's read access is granted here.
-        if config.get_bool('grant_members_cache_read'):
+        # Bucket is created in common (dev only), the web server's read access is granted here.
+        # Production bucket and its access are managed in cpg-infra.
+        if members_cache_bucket is not None:
             gcp.storage.BucketIAMMember(
                 'members-cache-web-viewer',
-                bucket=MEMBERS_CACHE_BUCKET,
+                bucket=members_cache_bucket.name,
                 role='roles/storage.objectViewer',
                 member=web_sa.email.apply(lambda e: f'serviceAccount:{e}'),
                 opts=pulumi.ResourceOptions(protect=True),
             )
 
-        # Created in the server stack, the web server's read access is granted here.
+        # Secret is created in server, the web server's read access is granted here.
         gcp.secretmanager.SecretIamMember(
             'server-config-web-accessor',
             project=PROJECT,
-            secret_id='server-config',  # noqa: S106 - secret name
+            secret_id=server_config_secret.secret_id,
             role='roles/secretmanager.secretAccessor',
             member=web_sa.email.apply(lambda e: f'serviceAccount:{e}'),
             opts=pulumi.ResourceOptions(protect=True),

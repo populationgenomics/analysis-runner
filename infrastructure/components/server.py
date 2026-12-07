@@ -45,7 +45,9 @@ SERVER_SECRETS: list[str] = config.require_object('server_secrets')
 SERVER_CONFIG_SECRET = 'server-config'  # noqa: S105 - secret name, not a value
 
 
-def create_server_resources() -> dict[str, pulumi.Resource]:
+def create_server_resources(
+    members_cache_bucket: gcp.storage.Bucket | None = None,
+) -> dict[str, pulumi.Resource]:
 
     server_sa = gcp.serviceaccount.Account(
         'analysis-runner-server-sa',
@@ -154,11 +156,12 @@ def create_server_resources() -> dict[str, pulumi.Resource]:
                 member=member,
             )
 
-    # Bucket is created in the common stack, the server's read access is granted here.
-    if config.get_bool('grant_members_cache_read'):
+    # Bucket is created in common (dev only), the server's read access is granted here.
+    # Production bucket and its access are managed in cpg-infra.
+    if members_cache_bucket is not None:
         gcp.storage.BucketIAMMember(
             'members-cache-server-viewer',
-            bucket=MEMBERS_CACHE_BUCKET,
+            bucket=members_cache_bucket.name,
             role='roles/storage.objectViewer',
             member=server_member,
             opts=pulumi.ResourceOptions(protect=True),
