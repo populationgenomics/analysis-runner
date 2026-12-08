@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 from http import HTTPStatus
@@ -42,7 +41,7 @@ def get_dataset(metamist_project: str, access_level: str) -> str:
     retry=retry_if_exception_type(ServiceException),
 )
 async def _create_metamist_log(m_log: dict[str, Any]) -> None:
-    await asyncio.to_thread(AnalysisRunnerApi().create_analysis_runner_log, **m_log)
+    await AnalysisRunnerApi().create_analysis_runner_log_async(**m_log)
 
 
 async def log_submission_to_metamist(metadata: dict) -> None:

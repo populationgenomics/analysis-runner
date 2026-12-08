@@ -1,12 +1,12 @@
 """
 Analysis Runner scheduled Cloud Run Job. Currently resolves Seqera workflow configs
 in Metamist.
-Deployed as its own stack, after the server stack, which owns the config bucket and
-the secrets.
+Uses the server image, config bucket and secrets.
 """
 
 import pulumi
 import pulumi_gcp as gcp
+from infra_util import SERVER_IMAGE_TAG, image_ref
 
 gcp_config = pulumi.Config('gcp')
 PROJECT = gcp_config.require('project')
@@ -15,9 +15,6 @@ REGION = gcp_config.require('region')
 config = pulumi.Config()
 
 ORG_ID = config.require('org_id')
-CPG_CONFIG_BUCKET = config.require('cpg_config_bucket')
-# server_image_tag is injected in deploy GHA,
-SERVER_IMAGE_TAG = config.require('server_image_tag')
 
 SECRET_NAMES: list[str] = config.require_object('scheduled_job_secrets')
 JOB_ENV_VARIABLES: dict[str, str] = config.get_object('scheduled_job_env') or {}
@@ -31,7 +28,11 @@ UNRESOLVED_LOG_TEXT = (
 )
 
 
-def create_scheduled_job_resources() -> dict[str, pulumi.Resource]:
+def create_scheduled_job_resources(
+    images_repo: gcp.artifactregistry.Repository,
+    cpg_config_bucket: gcp.storage.Bucket,
+    server_secrets: dict[str, gcp.secretmanager.Secret],
+) -> dict[str, pulumi.Resource]:
     job_sa = gcp.serviceaccount.Account(
         f'{SCHEDULED_JOB}-sa',
         account_id=SCHEDULED_JOB,
@@ -44,18 +45,22 @@ def create_scheduled_job_resources() -> dict[str, pulumi.Resource]:
     # Resolved configs are written to the config bucket
     gcp.storage.BucketIAMMember(
         f'cpg-config-{SCHEDULED_JOB}-viewer-and-creator',
-        bucket=CPG_CONFIG_BUCKET,
+        bucket=cpg_config_bucket.name,
         role=f'organizations/{ORG_ID}/roles/StorageViewerAndCreator',
         member=job_member,
     )
 
-    # seqera launch tokens -> created in the server stack.
-    # Seqera-platform-config managed in cpg-infra.
+    # Seqera launch tokens are created with the server.
+    # Production seqera-platform-config is managed in cpg-infra.
     secret_accessors = [
         gcp.secretmanager.SecretIamMember(
             f'{secret_name}-{SCHEDULED_JOB}-accessor',
             project=PROJECT,
-            secret_id=secret_name,
+            secret_id=(
+                server_secrets[secret_name].secret_id
+                if secret_name in server_secrets
+                else secret_name
+            ),
             role='roles/secretmanager.secretAccessor',
             member=job_member,
         )
@@ -78,12 +83,14 @@ def create_scheduled_job_resources() -> dict[str, pulumi.Resource]:
                 containers=[
                     gcp.cloudrunv2.JobTemplateTemplateContainerArgs(
                         # The server image also contains the job
-                        image=f'{REGION}-docker.pkg.dev/{PROJECT}/images/server:{SERVER_IMAGE_TAG}',
+                        image=image_ref(images_repo, 'server', SERVER_IMAGE_TAG),
                         commands=['python', 'scheduled_job.py'],
                         envs=[
                             gcp.cloudrunv2.JobTemplateTemplateContainerEnvArgs(
                                 name='CONFIG_PATH_PREFIX',
-                                value=f'gs://{CPG_CONFIG_BUCKET}',
+                                value=pulumi.Output.concat(
+                                    'gs://', cpg_config_bucket.name
+                                ),
                             ),
                             gcp.cloudrunv2.JobTemplateTemplateContainerEnvArgs(
                                 name='ANALYSIS_RUNNER_PROJECT_ID',
