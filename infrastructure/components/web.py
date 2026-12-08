@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pulumi
 import pulumi_gcp as gcp
-from infra_util import member_resource_name
+from infra_util import WEB_IMAGE_TAG, image_ref, member_resource_name
 
 gcp_config = pulumi.Config('gcp')
 PROJECT = gcp_config.require('project')
@@ -16,11 +16,6 @@ config = pulumi.Config()
 PROJECT_NUMBER = config.require('project_number')
 MEMBERS_CACHE_BUCKET = config.require('members_cache_bucket')
 IAP_ACCESSORS: list[str] = config.require_object('iap_accessors')
-WEB_IMAGE_TAG = config.get('web_image_tag')
-
-# web_image_tag is injected in deploy GHA
-if not WEB_IMAGE_TAG:
-    raise ValueError('Missing web_image_tag config')
 
 
 @dataclass(frozen=True)
@@ -42,7 +37,11 @@ class WebProxySpec:
 WEB_PROXIES = [WebProxySpec(**spec) for spec in config.require_object('web_proxies')]
 
 
-def create_web_resources() -> dict[str, pulumi.Resource] | None:
+def create_web_resources(
+    images_repo: gcp.artifactregistry.Repository,
+    server_config_secret: gcp.secretmanager.Secret,
+    members_cache_bucket: gcp.storage.Bucket | None = None,
+) -> dict[str, pulumi.Resource] | None:
     if WEB_PROXIES:
         web_sa = gcp.serviceaccount.Account(
             'web-server-sa',
@@ -60,21 +59,22 @@ def create_web_resources() -> dict[str, pulumi.Resource] | None:
             opts=pulumi.ResourceOptions(protect=True),
         )
 
-        # Bucket is created in the common stack, the web server's read access is granted here.
-        if config.get_bool('grant_members_cache_read'):
+        # Bucket is created in common (dev only), the web server's read access is granted here.
+        # Production bucket and its access are managed in cpg-infra.
+        if members_cache_bucket is not None:
             gcp.storage.BucketIAMMember(
                 'members-cache-web-viewer',
-                bucket=MEMBERS_CACHE_BUCKET,
+                bucket=members_cache_bucket.name,
                 role='roles/storage.objectViewer',
                 member=web_sa.email.apply(lambda e: f'serviceAccount:{e}'),
                 opts=pulumi.ResourceOptions(protect=True),
             )
 
-        # Created in the server stack, the web server's read access is granted here.
+        # Secret is created in server, the web server's read access is granted here.
         gcp.secretmanager.SecretIamMember(
             'server-config-web-accessor',
             project=PROJECT,
-            secret_id='server-config',  # noqa: S106 - secret name
+            secret_id=server_config_secret.secret_id,
             role='roles/secretmanager.secretAccessor',
             member=web_sa.email.apply(lambda e: f'serviceAccount:{e}'),
             opts=pulumi.ResourceOptions(protect=True),
@@ -95,8 +95,10 @@ def create_web_resources() -> dict[str, pulumi.Resource] | None:
             'tls_policy': tls_policy,
         }
 
+        web_image = image_ref(images_repo, 'web', WEB_IMAGE_TAG)
+
         for spec in WEB_PROXIES:
-            resources.update(_create_web_proxy(spec, web_sa, tls_policy))
+            resources.update(_create_web_proxy(spec, web_sa, tls_policy, web_image))
         return resources
     return None
 
@@ -105,6 +107,7 @@ def _create_web_proxy(
     spec: WebProxySpec,
     web_sa: gcp.serviceaccount.Account,
     tls_policy: gcp.compute.SSLPolicy,
+    web_image: pulumi.Output[str],
 ) -> dict[str, pulumi.Resource]:
     spec_name = spec.name
 
@@ -169,7 +172,7 @@ def _create_web_proxy(
             containers=[
                 gcp.cloudrunv2.ServiceTemplateContainerArgs(
                     name=spec.container_name,
-                    image=f'{REGION}-docker.pkg.dev/{PROJECT}/images/web:{WEB_IMAGE_TAG}',
+                    image=web_image,
                     envs=[
                         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                             name='BUCKET_SUFFIX', value=spec_name

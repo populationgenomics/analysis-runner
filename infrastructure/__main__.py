@@ -1,28 +1,36 @@
 """
 Analysis-runner infrastructure.
-Each component is maintained using a separate stack.
-The common contains resources shared across different stacks
 """
 
 import pulumi
+from components.common import create_common_resources
+from components.scheduled_job import create_scheduled_job_resources
+from components.server import (
+    SERVER_CONFIG_SECRET,
+    SERVER_SECRETS,
+    create_server_resources,
+)
+from components.web import create_web_resources
+from infra_util import SERVER_IMAGE_TAG, WEB_IMAGE_TAG
 
-component = pulumi.Config().require('component')
+common = create_common_resources()
 
-if component == 'common':
-    from components.common import create_common_resources
+server = create_server_resources(
+    images_repo=common['images_repo'],
+    members_cache_bucket=common.get('members_cache_bucket'),
+)
+create_web_resources(
+    images_repo=common['images_repo'],
+    server_config_secret=server[SERVER_CONFIG_SECRET],
+    members_cache_bucket=common.get('members_cache_bucket'),
+)
 
-    create_common_resources()
-elif component == 'server':
-    from components.server import create_server_resources
+create_scheduled_job_resources(
+    images_repo=common['images_repo'],
+    cpg_config_bucket=server['cpg_config_bucket'],
+    server_secrets={name: server[name] for name in SERVER_SECRETS},
+)
 
-    create_server_resources()
-elif component == 'web':
-    from components.web import create_web_resources
-
-    create_web_resources()
-elif component == 'scheduled-job':
-    from components.scheduled_job import create_scheduled_job_resources
-
-    create_scheduled_job_resources()
-else:
-    raise ValueError(f'Unknown component {component!r}')
+# The build deployed to the main services; read by the deploy workflow.
+pulumi.export('server_image_tag', SERVER_IMAGE_TAG)
+pulumi.export('web_image_tag', WEB_IMAGE_TAG)
