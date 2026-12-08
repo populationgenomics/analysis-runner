@@ -160,8 +160,9 @@ jobs:
         echo "PREV_IMAGE_TAG=$PREV_IMAGE_TAG" >> $GITHUB_ENV
         echo "PREV_WEB_IMAGE_TAG=$PREV_WEB_IMAGE_TAG" >> $GITHUB_ENV
 
-    # Only server-test receives the new build; all other services stay on the previous build
-    # until smoke tests pass. Any other infrastructure updates are also applied in this step.
+    # Only server-test receives the new build; all other services (ar-server, web server)
+    # stay on the previous builds until smoke tests pass.
+    # Any other infrastructure updates are also applied in this step.
     - name: "pulumi up (server-test and infra)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
@@ -177,7 +178,9 @@ jobs:
         PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
         PULUMI_SKIP_CHECKPOINTS: true
 
-    # 2. Smoke test: submit a test batch to server-test and wait for it.
+    # Smoke test: submit a test batch to server-test and wait for it to complete.
+    # If this step fails, the analysis-runner server and web server images will not be updated.
+    # Note: Any other infrastructure updates will have already been applied in the previous step.
     - name: "smoke test (server-test)"
       run: |
         URL=$(gcloud run services describe server-test --region australia-southeast1 --platform managed --format "value(status.url)")
