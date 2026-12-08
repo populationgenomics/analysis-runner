@@ -169,6 +169,14 @@ cd packages/analysis-runner && pip install -e .
 
 ### Deployment
 
-The server (and the driver image) is deployed to development on merge to `dev` by [`deploy_server_dev.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_server_dev.yaml), and to production by manually running [`deploy_server_prod.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_server_prod.yaml) on `main`.
+Infrastructure is managed with Pulumi, with one stack per `development` and `production` 
+environments. The server and web components have separate deployment workflows, each running pulumi up on the full stack.
+
+| | Development | Production |
+|---|---|---|
+| Server (and driver) | [`deploy_server_dev.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_server_dev.yaml) | [`deploy_server_prod.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_server_prod.yaml) |
+| Web | [`deploy_web_dev.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_web_dev.yaml) | [`deploy_web_prod.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_web_prod.yaml) |
+
+In production, a new server build is first tagged `prod` and smoke-tested on `server-test` before being promoted to `latest`.
 
 The CLI tool is shipped as a pip package, this happens automatically on pushes to the `main` branch. To build a new version, run `uv version --bump patch` (or `minor`/`major`) inside `packages/analysis-runner`, which updates the version in its pyproject.toml.

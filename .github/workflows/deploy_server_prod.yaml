@@ -1,5 +1,8 @@
 name: Deploy analysis-runner server (production)
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       hail_ref:
@@ -36,7 +39,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: "populationgenomics/hail"
-        ref: ${{ inputs.hail_ref }}
+        ref: ${{ inputs.hail_ref || 'main' }}
         path: "hail"
         persist-credentials: false
 
@@ -132,7 +135,7 @@ jobs:
         gcloud artifacts docker tags add $DRIVER_IMAGE:$IMAGE_TAG $DRIVER_IMAGE:prod
         gcloud artifacts docker tags add $SERVER_IMAGE:$IMAGE_TAG $SERVER_IMAGE:prod
 
-    # Deploy changes to the smoke-test server
+    # Deploy new image to the smoke-test server (and any new infrastructure change)
     - name: "pulumi up (production, server-test)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
@@ -176,7 +179,11 @@ jobs:
         gcloud artifacts docker tags add $DRIVER_IMAGE:$IMAGE_TAG $DRIVER_IMAGE:latest
         gcloud artifacts docker tags add $SERVER_IMAGE:$IMAGE_TAG $SERVER_IMAGE:latest
 
-    # Finally deploy changes to the production server.
+    # Finally, deploy changes to the production server.
+    # Note: If this Pulumi step fails, it will leave a dangling image tagged as `latest`.
+    # A subsequent Pulumi deployment of the analysis-runner infrastructure (local deployment
+    # or one triggered by a different GHA) could pick up the failed image unless a valid image
+    # with the required tags is pushed beforehand.
     - name: "pulumi up (production, server)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
