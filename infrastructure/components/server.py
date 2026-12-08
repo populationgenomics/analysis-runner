@@ -6,7 +6,12 @@ from dataclasses import dataclass
 
 import pulumi
 import pulumi_gcp as gcp
-from infra_util import member_resource_name
+from infra_util import (
+    SERVER_IMAGE_TAG,
+    SMOKE_TEST_IMAGE_TAG,
+    image_ref,
+    member_resource_name,
+)
 
 gcp_config = pulumi.Config('gcp')
 PROJECT = gcp_config.require('project')
@@ -16,11 +21,6 @@ config = pulumi.Config()
 
 CPG_CONFIG_BUCKET = config.require('cpg_config_bucket')
 ORG_ID = config.require('org_id')
-SERVER_IMAGE_TAG = config.get('server_image_tag')
-
-# server_image_tag is injected in deploy GHA
-if not SERVER_IMAGE_TAG:
-    raise ValueError('Missing server_image_tag config')
 
 
 @dataclass(frozen=True)
@@ -30,7 +30,7 @@ class ServerSpec:
     memory: str
     timeout: str
     service_max_instances: int | None = None
-
+    smoke_test: bool = False
     env: dict[str, str] | None = None
 
 
@@ -42,7 +42,14 @@ SERVER_SECRETS: list[str] = config.require_object('server_secrets')
 SERVER_CONFIG_SECRET = 'server-config'  # noqa: S105 - secret name, not a value
 
 
-def create_server_resources() -> dict[str, pulumi.Resource]:
+def _image_tag(spec: ServerSpec) -> str:
+    return SMOKE_TEST_IMAGE_TAG if spec.smoke_test else SERVER_IMAGE_TAG
+
+
+def create_server_resources(
+    images_repo: gcp.artifactregistry.Repository,
+    members_cache_bucket: gcp.storage.Bucket | None = None,
+) -> dict[str, pulumi.Resource]:
     server_sa = gcp.serviceaccount.Account(
         'analysis-runner-server-sa',
         account_id='analysis-runner-server',
@@ -131,6 +138,9 @@ def create_server_resources() -> dict[str, pulumi.Resource]:
         spec.name: _create_cloud_run_server(
             spec,
             server_sa,
+            # The driver image is built and tagged together with the server image.
+            server_image=image_ref(images_repo, 'server', _image_tag(spec)),
+            driver_image=image_ref(images_repo, 'driver', _image_tag(spec)),
             server_config_secret=secrets[SERVER_CONFIG_SECRET],
             depends_on=secret_accessors,
         )
@@ -150,11 +160,12 @@ def create_server_resources() -> dict[str, pulumi.Resource]:
                 member=member,
             )
 
-    # Bucket is created in the common stack, the server's read access is granted here.
-    if config.get_bool('grant_members_cache_read'):
+    # Bucket is created in common (dev only), the server's read access is granted here.
+    # Production bucket and its access are managed in cpg-infra.
+    if members_cache_bucket is not None:
         gcp.storage.BucketIAMMember(
             'members-cache-server-viewer',
-            bucket=MEMBERS_CACHE_BUCKET,
+            bucket=members_cache_bucket.name,
             role='roles/storage.objectViewer',
             member=server_member,
             opts=pulumi.ResourceOptions(protect=True),
@@ -171,6 +182,8 @@ def create_server_resources() -> dict[str, pulumi.Resource]:
 def _create_cloud_run_server(
     spec: ServerSpec,
     server_sa: gcp.serviceaccount.Account,
+    server_image: pulumi.Output[str],
+    driver_image: pulumi.Output[str],
     server_config_secret: gcp.secretmanager.Secret,
     depends_on: list[pulumi.Resource],
 ) -> gcp.cloudrunv2.Service:
@@ -196,11 +209,11 @@ def _create_cloud_run_server(
             containers=[
                 gcp.cloudrunv2.ServiceTemplateContainerArgs(
                     name='server-1',
-                    image=f'{REGION}-docker.pkg.dev/{PROJECT}/images/server:{SERVER_IMAGE_TAG}',
+                    image=server_image,
                     envs=[
                         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                             name='DRIVER_IMAGE',
-                            value=f'{REGION}-docker.pkg.dev/{PROJECT}/images/driver:{SERVER_IMAGE_TAG}',
+                            value=driver_image,
                         ),
                         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                             name='MEMBERS_CACHE_LOCATION',
