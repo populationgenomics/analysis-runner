@@ -13,7 +13,7 @@ docker build -f Dockerfile.base --tag=$DOCKER_IMAGE . && docker push $DOCKER_IMA
 
 ## `hail`
 
-The [`hail`](Dockerfile.hail) image adds Hail support and is used by default in the analysis-runner and gets built and pushed automatically together with the server: to development on merge to `dev` ([`deploy_server_dev.yaml`](../.github/workflows/deploy_server_dev.yaml)), and to production by manually running [`deploy_server_prod.yaml`](../.github/workflows/deploy_server_prod.yaml) on `main`. It also contains the cpg-utils, analysis-runner and metamist packages.
+The [`hail`](Dockerfile.hail) image adds Hail support and is used by default in the analysis-runner and gets built and pushed automatically together with the server: to development on merge to `dev` ([`deploy_dev.yaml`](../.github/workflows/deploy_dev.yaml)), and to production by manually running [`deploy_prod.yaml`](../.github/workflows/deploy_prod.yaml) on `main`. It also contains the cpg-utils, analysis-runner and metamist packages.
 
 ## `r`
 

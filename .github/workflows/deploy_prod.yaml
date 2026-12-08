@@ -1,8 +1,5 @@
-name: Deploy analysis-runner server (production)
+name: Deploy analysis-runner (production)
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       hail_ref:
@@ -20,6 +17,7 @@ env:
   CLOUDSDK_CORE_DISABLE_PROMPTS: 1
   DRIVER_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner/images/driver
   SERVER_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner/images/server
+  WEB_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner/images/web
 
 jobs:
   build:
@@ -39,7 +37,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: "populationgenomics/hail"
-        ref: ${{ inputs.hail_ref || 'main' }}
+        ref: ${{ inputs.hail_ref }}
         path: "hail"
         persist-credentials: false
 
@@ -67,7 +65,6 @@ jobs:
       run: |
         gcloud auth configure-docker marketplace.gcr.io,australia-southeast1-docker.pkg.dev
 
-    # Images only get their build tag here; Cloud run templates updated via Pulumi
     - name: "build and push driver image"
       run: |
         docker build \
@@ -85,11 +82,16 @@ jobs:
           packages/server
         docker push $SERVER_IMAGE:$IMAGE_TAG
 
+    - name: "build and push web image"
+      run: |
+        docker build --tag $WEB_IMAGE:${{ github.sha }} packages/web
+        docker push $WEB_IMAGE:${{ github.sha }}
+
   deploy:
     needs: build
     runs-on: ubuntu-latest
     environment: production
-    # Shared with the web workflow: one pulumi up on the production stack at a time.
+
     concurrency:
       group: pulumi-production
       cancel-in-progress: false
@@ -129,20 +131,37 @@ jobs:
     - name: "Install uv"
       uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
 
-    # prepare for smoke-test
-    - name: "add prod tag"
-      run: |
-        gcloud artifacts docker tags add $DRIVER_IMAGE:$IMAGE_TAG $DRIVER_IMAGE:prod
-        gcloud artifacts docker tags add $SERVER_IMAGE:$IMAGE_TAG $SERVER_IMAGE:prod
+    - name: "Install Pulumi"
+      uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
 
-    # Deploy new image to the smoke-test server (and any new infrastructure change)
-    - name: "pulumi up (production, server-test)"
+    - name: "pulumi login"
+      run: |
+        pulumi login ${{ vars.PULUMI_STATE_BUCKET }}
+
+    - name: "get the currently deployed build"
+      working-directory: ./infrastructure
+      env:
+        PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+        PULUMI_SKIP_CHECKPOINTS: true
+      run: |
+        PREV_IMAGE_TAG=$(pulumi stack output server_image_tag --stack production)
+        PREV_WEB_IMAGE_TAG=$(pulumi stack output web_image_tag --stack production)
+        echo "PREV_IMAGE_TAG=$PREV_IMAGE_TAG" >> $GITHUB_ENV
+        echo "PREV_WEB_IMAGE_TAG=$PREV_WEB_IMAGE_TAG" >> $GITHUB_ENV
+
+    # Only server-test receives the new build; all other services stay on the previous build
+    # until smoke tests pass. Any other infrastructure updates are also applied in this step.
+    - name: "pulumi up (server-test and infra)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
         command: up
         work-dir: ./infrastructure
         stack-name: production
         cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
+        config-map: |
+          server_image_tag: {value: "${{ env.PREV_IMAGE_TAG }}", secret: false}
+          web_image_tag: {value: "${{ env.PREV_WEB_IMAGE_TAG }}", secret: false}
+          smoke_test_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
       env:
         PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
         PULUMI_SKIP_CHECKPOINTS: true
@@ -173,24 +192,18 @@ jobs:
             echo "Retrying due to curl exit status: $exit_status ..."
         done
 
-    # 3.  Add `latest` tag for Pulumi deployment.
-    - name: "add latest tag"
-      run: |
-        gcloud artifacts docker tags add $DRIVER_IMAGE:$IMAGE_TAG $DRIVER_IMAGE:latest
-        gcloud artifacts docker tags add $SERVER_IMAGE:$IMAGE_TAG $SERVER_IMAGE:latest
-
-    # Finally, deploy changes to the production server.
-    # Note: If this Pulumi step fails, it will leave a dangling image tagged as `latest`.
-    # A subsequent Pulumi deployment of the analysis-runner infrastructure (local deployment
-    # or one triggered by a different GHA) could pick up the failed image unless a valid image
-    # with the required tags is pushed beforehand.
-    - name: "pulumi up (production, server)"
+    # New builds are pushed to the production services
+    - name: "pulumi up (all)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
         command: up
         work-dir: ./infrastructure
         stack-name: production
         cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
+        config-map: |
+          server_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
+          web_image_tag: {value: "${{ github.sha }}", secret: false}
+          smoke_test_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
       env:
         PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
         PULUMI_SKIP_CHECKPOINTS: true

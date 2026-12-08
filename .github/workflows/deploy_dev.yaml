@@ -1,4 +1,4 @@
-name: Deploy analysis-runner server (development)
+name: Deploy analysis-runner (development)
 on:
   # Deploys on merge to dev, or manually (e.g. to pick a different Hail ref).
   push:
@@ -21,6 +21,7 @@ env:
   CLOUDSDK_CORE_DISABLE_PROMPTS: 1
   DRIVER_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner-dev/images/driver
   SERVER_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner-dev/images/server
+  WEB_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner-dev/images/web
 
 jobs:
   build:
@@ -43,6 +44,7 @@ jobs:
         path: "hail"
         persist-credentials: false
 
+    # One build tag for all images: <analysis-runner sha>-hail-<hail sha>
     - name: "Set Docker image tag"
       id: tag
       run: |
@@ -67,7 +69,6 @@ jobs:
       run: |
         gcloud auth configure-docker marketplace.gcr.io,australia-southeast1-docker.pkg.dev
 
-      # Images only get their build tag here; Cloud run templates updates via Pulumi
     - name: "build and push driver image"
       run: |
         docker build \
@@ -85,11 +86,16 @@ jobs:
           packages/server
         docker push $SERVER_IMAGE:$IMAGE_TAG
 
+    - name: "build and push web image"
+      run: |
+        docker build --tag $WEB_IMAGE:${{ github.sha }} packages/web
+        docker push $WEB_IMAGE:${{ github.sha }}
+
   deploy:
     needs: build
     runs-on: ubuntu-latest
     environment: development
-    # Shared with the web workflow: one pulumi up on the development stack at a time.
+    # One pulumi up on the development stack at a time.
     concurrency:
       group: pulumi-development
       cancel-in-progress: false
@@ -126,16 +132,10 @@ jobs:
       name: "Set up Cloud SDK"
       uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-    # Pulumi updates the cloud run template to point to the latest image.
-    - name: "point latest at the new images"
-      run: |
-        gcloud artifacts docker tags add $DRIVER_IMAGE:$IMAGE_TAG $DRIVER_IMAGE:latest
-        gcloud artifacts docker tags add $SERVER_IMAGE:$IMAGE_TAG $SERVER_IMAGE:latest
-
     - name: "Install uv"
       uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
 
-    # Deploys any new infrastructure change
+    # Deploys the new images and associated infrastructure updates
     - name: "pulumi up (development)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
@@ -143,6 +143,9 @@ jobs:
         work-dir: ./infrastructure
         stack-name: development
         cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
+        config-map: |
+          server_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
+          web_image_tag: {value: "${{ github.sha }}", secret: false}
       env:
         PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
         PULUMI_SKIP_CHECKPOINTS: true

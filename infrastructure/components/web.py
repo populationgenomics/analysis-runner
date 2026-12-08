@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pulumi
 import pulumi_gcp as gcp
-from infra_util import member_resource_name, resolve_image
+from infra_util import WEB_IMAGE_TAG, image_ref, member_resource_name
 
 gcp_config = pulumi.Config('gcp')
 PROJECT = gcp_config.require('project')
@@ -95,8 +95,7 @@ def create_web_resources(
             'tls_policy': tls_policy,
         }
 
-        # Deploy the image the DEPLOY_TAG points to
-        web_image = resolve_image(images_repo, 'web').self_link
+        web_image = image_ref(images_repo, 'web', WEB_IMAGE_TAG)
 
         for spec in WEB_PROXIES:
             resources.update(_create_web_proxy(spec, web_sa, tls_policy, web_image))

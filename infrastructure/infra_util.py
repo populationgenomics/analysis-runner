@@ -1,22 +1,25 @@
 import pulumi
 import pulumi_gcp as gcp
 
-DEPLOY_TAG = 'latest'
+config = pulumi.Config()
+
+SERVER_IMAGE_TAG = config.require('server_image_tag')
+SMOKE_TEST_IMAGE_TAG = config.get('smoke_test_image_tag') or SERVER_IMAGE_TAG
+WEB_IMAGE_TAG = config.require('web_image_tag')
 
 
 def member_resource_name(member: str) -> str:
     return member.split('@', maxsplit=1)[0].replace(':', '-').replace('.', '-')
 
 
-def resolve_image(
-    images_repo: gcp.artifactregistry.Repository,
-    image: str,
-    deploy_tag: str = DEPLOY_TAG,
-) -> pulumi.Output[gcp.artifactregistry.GetDockerImageResult]:
-
-    return gcp.artifactregistry.get_docker_image_output(
-        project=images_repo.project,
-        location=images_repo.location,
-        repository_id=images_repo.repository_id,
-        image_name=f'{image}:{deploy_tag}',
+def image_ref(
+    images_repo: gcp.artifactregistry.Repository, image: str, tag: str
+) -> pulumi.Output[str]:
+    return pulumi.Output.concat(
+        images_repo.location,
+        '-docker.pkg.dev/',
+        images_repo.project,
+        '/',
+        images_repo.repository_id,
+        f'/{image}:{tag}',
     )
