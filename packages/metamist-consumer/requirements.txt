@@ -21,9 +21,7 @@ azure-storage-blob==12.30.0
 azure-storage-file-datalake==12.25.0
     # via cloudpathlib
 backoff==2.2.1
-    # via
-    #   gql
-    #   metamist
+    # via metamist
 boto3==1.43.65
     # via
     #   cloudpathlib
@@ -110,9 +108,9 @@ googleapis-common-protos==1.75.1
     #   google-cloud-audit-log
     #   grpc-google-iam-v1
     #   grpcio-status
-gql==3.5.3
+gql==4.4.0
     # via metamist
-graphql-core==3.2.6
+graphql-core==3.3.2
     # via gql
 grpc-google-iam-v1==0.14.5
     # via
@@ -144,7 +142,7 @@ jmespath==1.1.0
     # via
     #   boto3
     #   botocore
-metamist==7.14.2
+metamist==8.0.0
     # via
     #   cpg-utils
     #   metamist-consumer
@@ -212,6 +210,8 @@ tabulate==0.10.0
     # via
     #   cpg-utils
     #   metamist
+tenacity==9.2.1
+    # via gql
 toml==0.10.2
     # via cpg-utils
 typing-extensions==4.16.0
