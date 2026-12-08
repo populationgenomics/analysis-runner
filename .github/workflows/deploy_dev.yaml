@@ -44,7 +44,6 @@ jobs:
         path: "hail"
         persist-credentials: false
 
-    # One build tag for all images: <analysis-runner sha>-hail-<hail sha>
     - name: "Set Docker image tag"
       id: tag
       run: |
@@ -74,28 +73,36 @@ jobs:
         docker build \
           -f driver/Dockerfile.hail \
           --build-arg HAIL_SHA=$HAIL_SHA \
+          --tag $DRIVER_IMAGE:latest \
           --tag $DRIVER_IMAGE:$IMAGE_TAG \
           driver
         docker push $DRIVER_IMAGE:$IMAGE_TAG
+        docker push $DRIVER_IMAGE:latest
 
     - name: "build and push server image"
       run: |
         docker build \
           --build-arg DRIVER_IMAGE=$DRIVER_IMAGE:$IMAGE_TAG \
+          --tag $SERVER_IMAGE:latest \
           --tag $SERVER_IMAGE:$IMAGE_TAG \
           packages/server
         docker push $SERVER_IMAGE:$IMAGE_TAG
+        docker push $SERVER_IMAGE:latest
 
     - name: "build and push web image"
       run: |
-        docker build --tag $WEB_IMAGE:${{ github.sha }} packages/web
+        docker build \
+          --tag $WEB_IMAGE:latest \
+          --tag $WEB_IMAGE:${{ github.sha }} \
+          packages/web
         docker push $WEB_IMAGE:${{ github.sha }}
+        docker push $WEB_IMAGE:latest
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
     environment: development
-    # One pulumi up on the development stack at a time.
+
     concurrency:
       group: pulumi-development
       cancel-in-progress: false

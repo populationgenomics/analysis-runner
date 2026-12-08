@@ -2,7 +2,6 @@
 Utility methods for analysis-runner server
 """
 
-import asyncio
 import json
 import logging
 import os
@@ -543,7 +542,7 @@ def check_environment_variables(environment_variables: dict | None):
     retry=retry_if_exception_type(ServiceException),
 )
 async def _create_metamist_log(m_log: dict[str, Any]) -> None:
-    await asyncio.to_thread(AnalysisRunnerApi().create_analysis_runner_log, **m_log)
+    await AnalysisRunnerApi().create_analysis_runner_log_async(**m_log)
 
 
 async def log_submission_to_metamist(metadata: dict) -> None:

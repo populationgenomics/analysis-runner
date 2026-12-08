@@ -1,5 +1,8 @@
 name: Deploy analysis-runner (production)
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       hail_ref:
@@ -37,7 +40,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: "populationgenomics/hail"
-        ref: ${{ inputs.hail_ref }}
+        ref: ${{ inputs.hail_ref || 'main' }}
         path: "hail"
         persist-credentials: false
 
@@ -70,22 +73,30 @@ jobs:
         docker build \
           -f driver/Dockerfile.hail \
           --build-arg HAIL_SHA=$HAIL_SHA \
+          --tag $DRIVER_IMAGE:latest \
           --tag $DRIVER_IMAGE:$IMAGE_TAG \
           driver
         docker push $DRIVER_IMAGE:$IMAGE_TAG
+        docker push $DRIVER_IMAGE:latest
 
     - name: "build and push server image"
       run: |
         docker build \
           --build-arg DRIVER_IMAGE=$DRIVER_IMAGE:$IMAGE_TAG \
+          --tag $SERVER_IMAGE:latest \
           --tag $SERVER_IMAGE:$IMAGE_TAG \
           packages/server
         docker push $SERVER_IMAGE:$IMAGE_TAG
+        docker push $SERVER_IMAGE:latest
 
     - name: "build and push web image"
       run: |
-        docker build --tag $WEB_IMAGE:${{ github.sha }} packages/web
+        docker build \
+          --tag $WEB_IMAGE:latest \
+          --tag $WEB_IMAGE:${{ github.sha }} \
+          packages/web
         docker push $WEB_IMAGE:${{ github.sha }}
+        docker push $WEB_IMAGE:latest
 
   deploy:
     needs: build
