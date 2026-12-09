@@ -21,8 +21,6 @@ config = pulumi.Config()
 
 CPG_CONFIG_BUCKET = config.require('cpg_config_bucket')
 ORG_ID = config.require('org_id')
-# Custom org role: read objects, and create new ones without overwriting.
-STORAGE_VIEWER_AND_CREATOR = f'organizations/{ORG_ID}/roles/StorageViewerAndCreator'
 
 
 @dataclass(frozen=True)
@@ -52,7 +50,6 @@ def create_server_resources(
     images_repo: gcp.artifactregistry.Repository,
     members_cache_bucket: gcp.storage.Bucket | None = None,
 ) -> dict[str, pulumi.Resource]:
-
     server_sa = gcp.serviceaccount.Account(
         'analysis-runner-server-sa',
         account_id='analysis-runner-server',
@@ -86,7 +83,7 @@ def create_server_resources(
     gcp.storage.BucketIAMMember(
         'cpg-config-server-viewer-and-creator',
         bucket=cpg_config_bucket.name,
-        role=STORAGE_VIEWER_AND_CREATOR,
+        role=f'organizations/{ORG_ID}/roles/StorageViewerAndCreator',
         member=server_member,
         opts=pulumi.ResourceOptions(protect=True),
     )

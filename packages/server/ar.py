@@ -3,6 +3,7 @@ import datetime
 from shlex import quote
 
 from aiohttp import ClientSession, web
+from metamist_util import log_submission_to_metamist
 from util import (
     check_branch_contains_commit,
     check_dataset_and_group,
@@ -18,7 +19,6 @@ from util import (
     get_email_from_request,
     get_hail_token,
     get_server_config,
-    log_submission_to_metamist,
     validate_output_dir,
     write_config,
 )
