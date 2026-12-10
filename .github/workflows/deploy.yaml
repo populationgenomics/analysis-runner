@@ -1,8 +1,10 @@
-name: Deploy analysis-runner (production)
+name: Deploy analysis-runner
 on:
+  # Dev and Prod deployments are managed via the same GitHub Action
   push:
     branches:
       - main
+      - dev
   workflow_dispatch:
     inputs:
       hail_ref:
@@ -18,15 +20,34 @@ env:
   DOCKER_BUILDKIT: 1
   BUILDKIT_PROGRESS: plain
   CLOUDSDK_CORE_DISABLE_PROMPTS: 1
-  DRIVER_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner/images/driver
-  SERVER_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner/images/server
-  WEB_IMAGE: australia-southeast1-docker.pkg.dev/analysis-runner/images/web
 
 jobs:
-  build:
-    if: github.ref == 'refs/heads/main'
+  setup:
     runs-on: ubuntu-latest
-    environment: production
+    outputs:
+      environment: ${{ steps.env.outputs.environment }}
+      gcp_project: ${{ steps.env.outputs.gcp_project }}
+    steps:
+    - id: env
+      run: |
+        if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+          echo "environment=production" >> $GITHUB_OUTPUT
+          echo "gcp_project=analysis-runner" >> $GITHUB_OUTPUT
+        elif [ "$GITHUB_REF" = "refs/heads/dev" ]; then
+          echo "environment=development" >> $GITHUB_OUTPUT
+          echo "gcp_project=analysis-runner-dev" >> $GITHUB_OUTPUT
+        else
+          echo "Deploys are only allowed from main or dev (got $GITHUB_REF)"
+          exit 1
+        fi
+
+  build:
+    needs: setup
+    runs-on: ubuntu-latest
+    environment: ${{ needs.setup.outputs.environment }}
+    env:
+      DEPLOY_ENV: ${{ needs.setup.outputs.environment }}
+      IMAGE_REGISTRY: australia-southeast1-docker.pkg.dev/${{ needs.setup.outputs.gcp_project }}/images
     outputs:
       image_tag: ${{ steps.tag.outputs.image_tag }}
 
@@ -54,7 +75,7 @@ jobs:
         echo "image_tag=${{ github.sha }}-hail-$HAIL_SHA" >> $GITHUB_OUTPUT
 
     - id: "google-cloud-auth"
-      name: "Authenticate to Google Cloud (production)"
+      name: "Authenticate to Google Cloud (${{ env.DEPLOY_ENV }})"
       uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
       with:
         workload_identity_provider: ${{ vars.WORKLOAD_IDENTITY_PROVIDER }}
@@ -73,41 +94,42 @@ jobs:
         docker build \
           -f driver/Dockerfile.hail \
           --build-arg HAIL_SHA=$HAIL_SHA \
-          --tag $DRIVER_IMAGE:latest \
-          --tag $DRIVER_IMAGE:$IMAGE_TAG \
+          --tag $IMAGE_REGISTRY/driver:latest \
+          --tag $IMAGE_REGISTRY/driver:$IMAGE_TAG \
           driver
-        docker push $DRIVER_IMAGE:$IMAGE_TAG
-        docker push $DRIVER_IMAGE:latest
+        docker push $IMAGE_REGISTRY/driver:$IMAGE_TAG
+        docker push $IMAGE_REGISTRY/driver:latest
 
     - name: "build and push server image"
       run: |
         docker build \
-          --build-arg DRIVER_IMAGE=$DRIVER_IMAGE:$IMAGE_TAG \
-          --tag $SERVER_IMAGE:latest \
-          --tag $SERVER_IMAGE:$IMAGE_TAG \
+          --build-arg DRIVER_IMAGE=$IMAGE_REGISTRY/driver:$IMAGE_TAG \
+          --tag $IMAGE_REGISTRY/server:latest \
+          --tag $IMAGE_REGISTRY/server:$IMAGE_TAG \
           packages/server
-        docker push $SERVER_IMAGE:$IMAGE_TAG
-        docker push $SERVER_IMAGE:latest
+        docker push $IMAGE_REGISTRY/server:$IMAGE_TAG
+        docker push $IMAGE_REGISTRY/server:latest
 
     - name: "build and push web image"
       run: |
         docker build \
-          --tag $WEB_IMAGE:latest \
-          --tag $WEB_IMAGE:${{ github.sha }} \
+          --tag $IMAGE_REGISTRY/web:latest \
+          --tag $IMAGE_REGISTRY/web:${{ github.sha }} \
           packages/web
-        docker push $WEB_IMAGE:${{ github.sha }}
-        docker push $WEB_IMAGE:latest
+        docker push $IMAGE_REGISTRY/web:${{ github.sha }}
+        docker push $IMAGE_REGISTRY/web:latest
 
   deploy:
-    needs: build
+    needs: [setup, build]
     runs-on: ubuntu-latest
-    environment: production
+    environment: ${{ needs.setup.outputs.environment }}
 
     concurrency:
-      group: pulumi-production
+      group: pulumi-${{ needs.setup.outputs.environment }}
       cancel-in-progress: false
     env:
       IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+      DEPLOY_ENV: ${{ needs.setup.outputs.environment }}
 
     steps:
     - name: "checkout analysis-runner repo"
@@ -126,10 +148,10 @@ jobs:
 
     - name: "copy Pulumi stack config"
       run: |
-        cp analysis-runner-private/infrastructure/Pulumi.production.yaml infrastructure/
+        cp analysis-runner-private/infrastructure/Pulumi.$DEPLOY_ENV.yaml infrastructure/
 
     - id: "google-cloud-auth"
-      name: "Authenticate to Google Cloud (production)"
+      name: "Authenticate to Google Cloud (${{ env.DEPLOY_ENV }})"
       uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
       with:
         workload_identity_provider: ${{ vars.WORKLOAD_IDENTITY_PROVIDER }}
@@ -142,28 +164,29 @@ jobs:
     - name: "Install uv"
       uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
 
-    - name: "Install Pulumi"
+    # Retrieves outputs from the existing Pulumi deployment
+    - name: "Get the last deployed build"
+      id: deployed
+      if: env.DEPLOY_ENV == 'production'
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
-
-    - name: "pulumi login"
-      run: |
-        pulumi login ${{ vars.PULUMI_STATE_BUCKET }}
-
-    - name: "get the currently deployed build"
-      working-directory: ./infrastructure
+      with:
+        command: output
+        work-dir: ./infrastructure
+        stack-name: production
+        cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
       env:
         PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
         PULUMI_SKIP_CHECKPOINTS: true
-      run: |
-        PREV_IMAGE_TAG=$(pulumi stack output server_image_tag --stack production)
-        PREV_WEB_IMAGE_TAG=$(pulumi stack output web_image_tag --stack production)
-        echo "PREV_IMAGE_TAG=$PREV_IMAGE_TAG" >> $GITHUB_ENV
-        echo "PREV_WEB_IMAGE_TAG=$PREV_WEB_IMAGE_TAG" >> $GITHUB_ENV
+
+    - name: "check previous image tags"
+      if: env.DEPLOY_ENV == 'production' && (steps.deployed.outputs.server_image_tag == '' || steps.deployed.outputs.web_image_tag == '')
+      run: echo "Missing previous image tags" && exit 1
 
     # Only server-test receives the new build; all other services (ar-server, web server)
     # stay on the previous builds until smoke tests pass.
     # Any other infrastructure updates are also applied in this step.
     - name: "pulumi up (server-test and infra)"
+      if: env.DEPLOY_ENV == 'production'
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
         command: up
@@ -171,8 +194,8 @@ jobs:
         stack-name: production
         cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
         config-map: |
-          server_image_tag: {value: "${{ env.PREV_IMAGE_TAG }}", secret: false}
-          web_image_tag: {value: "${{ env.PREV_WEB_IMAGE_TAG }}", secret: false}
+          server_image_tag: {value: "${{ steps.deployed.outputs.server_image_tag }}", secret: false}
+          web_image_tag: {value: "${{ steps.deployed.outputs.web_image_tag }}", secret: false}
           smoke_test_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
       env:
         PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
@@ -182,6 +205,7 @@ jobs:
     # If this step fails, the analysis-runner server and web server images will not be updated.
     # Note: Any other infrastructure updates will have already been applied in the previous step.
     - name: "smoke test (server-test)"
+      if: env.DEPLOY_ENV == 'production'
       run: |
         URL=$(gcloud run services describe server-test --region australia-southeast1 --platform managed --format "value(status.url)")
         TOKEN=$(gcloud auth print-identity-token --impersonate-service-account="server-deploy@analysis-runner.iam.gserviceaccount.com" --audiences="$URL" --include-email)
@@ -206,13 +230,14 @@ jobs:
             echo "Retrying due to curl exit status: $exit_status ..."
         done
 
-    # New builds are pushed to the production services
+    # New builds are pushed to all services, with any (remaining) infrastructure updates (in production).
+    # smoke_test_image_tag only applies to production's server-test
     - name: "pulumi up (all)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
         command: up
         work-dir: ./infrastructure
-        stack-name: production
+        stack-name: ${{ env.DEPLOY_ENV }}
         cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
         config-map: |
           server_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
