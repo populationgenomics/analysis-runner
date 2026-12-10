@@ -230,8 +230,9 @@ jobs:
             echo "Retrying due to curl exit status: $exit_status ..."
         done
 
-    # New builds are pushed to all services, with any (remaining) infrastructure updates (in production).
-    # smoke_test_image_tag only applies to production's server-test
+    # Development deployment: New builds are pushed to all services along with infrastructure updates.
+    # Production deployment: New builds are pushed to all services along with the remaining infrastructure updates.
+    #                        smoke_test_image_tag applies only to the production server-test.
     - name: "pulumi up (all)"
       uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
       with:
