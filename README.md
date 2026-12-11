@@ -18,7 +18,7 @@ The analysis-runner is also integrated with our Cromwell server to run WDL based
 
 ## Repository Layout
 
-This repository uses a multi-package structure in the `packages/` directory. Each package (analysis-runner, server, web, metamist-consumer) is an independent `uv` project with its own dependencies—deliberately not a uv workspace, to allow divergent versions and dependencies across packages.
+This repository uses a multi-package structure in the `packages/` directory. Each package (analysis-runner, server, web) is an independent `uv` project with its own dependencies—deliberately not a uv workspace, to allow divergent versions and dependencies across packages.
 
 Development workflow uses Makefile targets: `make install-dev` to install repository-wide development tooling (ruff, pre-commit), `make lock` to update dependency locks, `make lint` for code quality checks, and `make test` to run the analysis-runner package test suite.
 
@@ -169,6 +169,8 @@ cd packages/analysis-runner && pip install -e .
 
 ### Deployment
 
-The server can be deployed by manually running the [`deploy_server.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_server.yaml) GitHub action. This will also deploy the driver image.
-
+Infrastructure is managed with Pulumi, with one stack per environment.
+The web server and AR-server are deployed via GitHub Actions using [`deploy.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy.yaml):
+merges to `dev` trigger development deployments and merges to main trigger production deployments.
+This will also deploy the driver image.
 The CLI tool is shipped as a pip package, this happens automatically on pushes to the `main` branch. To build a new version, run `uv version --bump patch` (or `minor`/`major`) inside `packages/analysis-runner`, which updates the version in its pyproject.toml.
