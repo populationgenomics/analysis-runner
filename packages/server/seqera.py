@@ -23,8 +23,8 @@ from util import (
     get_email_from_request,
     get_file_at_commit,
     get_server_config,
-    update_submission_in_metamist,
     log_submission_to_metamist,
+    update_submission_in_metamist,
 )
 
 from cpg_utils.config import AR_GUID_NAME
