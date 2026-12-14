@@ -22,7 +22,6 @@ from util import (
     get_email_from_request,
     get_hail_token,
     get_server_config,
-    log_submission_to_metamist,
     validate_output_dir,
     write_config,
 )
