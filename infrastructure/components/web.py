@@ -25,9 +25,7 @@ class WebProxySpec:
     ip_name: str
     cpu: str
     memory: str
-    ip_address: str | None = None
     backend_service_id: str | None = None
-    oauth2_client_id: str | None = None
     container_name: str | None = None
     service_max_instances: int | None = None
 
@@ -278,7 +276,6 @@ def _create_web_proxy(
         spec.ip_name,
         name=spec.ip_name,
         project=PROJECT,
-        address=spec.ip_address,
         ip_version='IPV4',
         opts=pulumi.ResourceOptions(protect=True),
     )

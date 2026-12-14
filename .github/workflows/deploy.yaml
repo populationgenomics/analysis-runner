@@ -1,0 +1,249 @@
+name: Deploy analysis-runner
+on:
+  # Dev and Prod deployments are managed via the same GitHub Action
+  push:
+    branches:
+      - main
+      - dev
+  workflow_dispatch:
+    inputs:
+      hail_ref:
+        description: 'Hail repo ref (or commit SHA)'
+        required: true
+        default: "main"
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  DOCKER_BUILDKIT: 1
+  BUILDKIT_PROGRESS: plain
+  CLOUDSDK_CORE_DISABLE_PROMPTS: 1
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.env.outputs.environment }}
+      gcp_project: ${{ steps.env.outputs.gcp_project }}
+    steps:
+    - id: env
+      run: |
+        if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+          echo "environment=production" >> $GITHUB_OUTPUT
+          echo "gcp_project=analysis-runner" >> $GITHUB_OUTPUT
+        elif [ "$GITHUB_REF" = "refs/heads/dev" ]; then
+          echo "environment=development" >> $GITHUB_OUTPUT
+          echo "gcp_project=analysis-runner-dev" >> $GITHUB_OUTPUT
+        else
+          echo "Deploys are only allowed from main or dev (got $GITHUB_REF)"
+          exit 1
+        fi
+
+  build:
+    needs: setup
+    runs-on: ubuntu-latest
+    environment: ${{ needs.setup.outputs.environment }}
+    env:
+      DEPLOY_ENV: ${{ needs.setup.outputs.environment }}
+      IMAGE_REGISTRY: australia-southeast1-docker.pkg.dev/${{ needs.setup.outputs.gcp_project }}/images
+    outputs:
+      image_tag: ${{ steps.tag.outputs.image_tag }}
+
+    steps:
+    - name: "checkout analysis-runner repo"
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: "checkout Hail repo"
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: "populationgenomics/hail"
+        ref: ${{ inputs.hail_ref || 'main' }}
+        path: "hail"
+        persist-credentials: false
+
+    - name: "Set Docker image tag"
+      id: tag
+      run: |
+        cd hail
+        HAIL_SHA=$(git rev-parse HEAD)
+        echo "HAIL_SHA=$HAIL_SHA" >> $GITHUB_ENV
+        echo "IMAGE_TAG=${{ github.sha }}-hail-$HAIL_SHA" >> $GITHUB_ENV
+        echo "image_tag=${{ github.sha }}-hail-$HAIL_SHA" >> $GITHUB_OUTPUT
+
+    - id: "google-cloud-auth"
+      name: "Authenticate to Google Cloud (${{ env.DEPLOY_ENV }})"
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ vars.WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+
+    - id: "google-cloud-sdk-setup"
+      name: "Set up Cloud SDK"
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    - name: "gcloud docker auth"
+      run: |
+        gcloud auth configure-docker marketplace.gcr.io,australia-southeast1-docker.pkg.dev
+
+    - name: "build and push driver image"
+      run: |
+        docker build \
+          -f driver/Dockerfile.hail \
+          --build-arg HAIL_SHA=$HAIL_SHA \
+          --tag $IMAGE_REGISTRY/driver:latest \
+          --tag $IMAGE_REGISTRY/driver:$IMAGE_TAG \
+          driver
+        docker push $IMAGE_REGISTRY/driver:$IMAGE_TAG
+        docker push $IMAGE_REGISTRY/driver:latest
+
+    - name: "build and push server image"
+      run: |
+        docker build \
+          --build-arg DRIVER_IMAGE=$IMAGE_REGISTRY/driver:$IMAGE_TAG \
+          --tag $IMAGE_REGISTRY/server:latest \
+          --tag $IMAGE_REGISTRY/server:$IMAGE_TAG \
+          packages/server
+        docker push $IMAGE_REGISTRY/server:$IMAGE_TAG
+        docker push $IMAGE_REGISTRY/server:latest
+
+    - name: "build and push web image"
+      run: |
+        docker build \
+          --tag $IMAGE_REGISTRY/web:latest \
+          --tag $IMAGE_REGISTRY/web:${{ github.sha }} \
+          packages/web
+        docker push $IMAGE_REGISTRY/web:${{ github.sha }}
+        docker push $IMAGE_REGISTRY/web:latest
+
+  deploy:
+    needs: [setup, build]
+    runs-on: ubuntu-latest
+    environment: ${{ needs.setup.outputs.environment }}
+
+    concurrency:
+      group: pulumi-${{ needs.setup.outputs.environment }}
+      cancel-in-progress: false
+    env:
+      IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+      DEPLOY_ENV: ${{ needs.setup.outputs.environment }}
+
+    steps:
+    - name: "checkout analysis-runner repo"
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: "checkout analysis-runner-private (stack config)"
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: populationgenomics/analysis-runner-private
+        ref: main
+        path: analysis-runner-private
+        token: ${{ secrets.ANALYSIS_RUNNER_PRIVATE_TOKEN }}
+        persist-credentials: false
+
+    - name: "copy Pulumi stack config"
+      run: |
+        cp analysis-runner-private/infrastructure/Pulumi.$DEPLOY_ENV.yaml infrastructure/
+
+    - id: "google-cloud-auth"
+      name: "Authenticate to Google Cloud (${{ env.DEPLOY_ENV }})"
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ vars.WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ vars.DEPLOY_SERVICE_ACCOUNT }}
+
+    - id: "google-cloud-sdk-setup"
+      name: "Set up Cloud SDK"
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    - name: "Install uv"
+      uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+
+    # Retrieves outputs from the existing Pulumi deployment
+    - name: "Get the last deployed build"
+      id: deployed
+      if: env.DEPLOY_ENV == 'production'
+      uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
+      with:
+        command: output
+        work-dir: ./infrastructure
+        stack-name: production
+        cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
+      env:
+        PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+        PULUMI_SKIP_CHECKPOINTS: true
+
+    - name: "check previous image tags"
+      if: env.DEPLOY_ENV == 'production' && (steps.deployed.outputs.server_image_tag == '' || steps.deployed.outputs.web_image_tag == '')
+      run: echo "Missing previous image tags" && exit 1
+
+    # Only server-test receives the new build; all other services (ar-server, web server)
+    # stay on the previous builds until smoke tests pass.
+    # Any other infrastructure updates are also applied in this step.
+    - name: "pulumi up (server-test and infra)"
+      if: env.DEPLOY_ENV == 'production'
+      uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
+      with:
+        command: up
+        work-dir: ./infrastructure
+        stack-name: production
+        cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
+        config-map: |
+          server_image_tag: {value: "${{ steps.deployed.outputs.server_image_tag }}", secret: false}
+          web_image_tag: {value: "${{ steps.deployed.outputs.web_image_tag }}", secret: false}
+          smoke_test_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
+      env:
+        PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+        PULUMI_SKIP_CHECKPOINTS: true
+
+    # Smoke test: submit a test batch to server-test and wait for it to complete.
+    # If this step fails, the analysis-runner server and web server images will not be updated.
+    # Note: Any other infrastructure updates will have already been applied in the previous step.
+    - name: "smoke test (server-test)"
+      if: env.DEPLOY_ENV == 'production'
+      run: |
+        URL=$(gcloud run services describe server-test --region australia-southeast1 --platform managed --format "value(status.url)")
+        TOKEN=$(gcloud auth print-identity-token --impersonate-service-account="server-deploy@analysis-runner.iam.gserviceaccount.com" --audiences="$URL" --include-email)
+
+        req_obj='{"output": "ci-test-batch/v42", "dataset": "fewgenomes", "accessLevel": "test", "repo": "analysis-runner", "commit": "${{ github.sha }}", "cwd": "packages/analysis-runner/tests", "script": ["./main.py"], "description": "analysis-runner-test", "wait": true}'
+
+        # sometimes the container takes about 3-4 minutes to load the first time
+        # this causes a timeout because we're waiting, so we retry a few times
+        exit_status=0
+        for i in {1..3}; do
+            curl --fail --silent --show-error -X POST \
+                -H "Authorization: Bearer $TOKEN" \
+                -H "Content-Type:application/json" \
+                -d "$req_obj" \
+                $URL && break || { exit_status=$?; sleep 5; }
+
+            if [ $i -eq 3 ]; then
+                echo "Failed to submit test batch"
+                exit $exit_status
+            fi
+
+            echo "Retrying due to curl exit status: $exit_status ..."
+        done
+
+    # Development deployment: New builds are pushed to all services along with infrastructure updates.
+    # Production deployment: New builds are pushed to all services along with the remaining infrastructure updates.
+    #                        smoke_test_image_tag applies only to the production server-test.
+    - name: "pulumi up (all)"
+      uses: pulumi/actions@8582a9e8cc630786854029b4e09281acd6794b58 # v6.6.1
+      with:
+        command: up
+        work-dir: ./infrastructure
+        stack-name: ${{ env.DEPLOY_ENV }}
+        cloud-url: ${{ vars.PULUMI_STATE_BUCKET }}
+        config-map: |
+          server_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
+          web_image_tag: {value: "${{ github.sha }}", secret: false}
+          smoke_test_image_tag: {value: "${{ env.IMAGE_TAG }}", secret: false}
+      env:
+        PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE }}
+        PULUMI_SKIP_CHECKPOINTS: true
