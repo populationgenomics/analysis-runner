@@ -50,6 +50,7 @@ def create_server_resources(
     images_repo: gcp.artifactregistry.Repository,
     members_cache_bucket: gcp.storage.Bucket | None = None,
 ) -> dict[str, pulumi.Resource]:
+
     server_sa = gcp.serviceaccount.Account(
         'analysis-runner-server-sa',
         account_id='analysis-runner-server',

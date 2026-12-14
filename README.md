@@ -170,7 +170,7 @@ cd packages/analysis-runner && pip install -e .
 ### Deployment
 
 Infrastructure is managed with Pulumi, with one stack per environment.
-The web server and AR-server are deployed via GitHub Actions using [`deploy_dev.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_dev.yaml) for development
-or [`deploy_prod.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy_prod.yaml) for production.
+The web server and AR-server are deployed via GitHub Actions using [`deploy.yaml`](https://github.com/populationgenomics/analysis-runner/actions/workflows/deploy.yaml):
+merges to `dev` trigger development deployments and merges to main trigger production deployments.
 This will also deploy the driver image.
 The CLI tool is shipped as a pip package, this happens automatically on pushes to the `main` branch. To build a new version, run `uv version --bump patch` (or `minor`/`major`) inside `packages/analysis-runner`, which updates the version in its pyproject.toml.
