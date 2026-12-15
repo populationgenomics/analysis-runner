@@ -24,9 +24,9 @@ Needs:
   on the compute env's project
 
 Usage:
-    uv run seqera_run_vms.py -w Rare-Disease -r 1EGEBkBxBvk8RS
-    uv run seqera_run_vms.py -w The_Centre_for_Population_Genomics/Rare-Disease -r 1EGEBkBxBvk8RS --tsv vms.tsv
-    uv run seqera_run_vms.py -w Rare-Disease -r 1EGEBkBxBvk8RS --currency USD
+    uv run seqera_vms_cost.py -w Rare-Disease -r 1EGEBkBxBvk8RS
+    uv run seqera_vms_cost.py -w The_Centre_for_Population_Genomics/Rare-Disease -r 1EGEBkBxBvk8RS --tsv vms.tsv
+    uv run seqera_vms_cost.py -w Rare-Disease -r 1EGEBkBxBvk8RS --currency USD
 """
 
 import argparse
@@ -55,7 +55,9 @@ LOGGING_LIST = 'https://logging.googleapis.com/v2/entries:list'
 LOG_PAGE_SIZE = 1000  # API maximum
 # Cloud Logging allows 60 entries.list calls per minute per project; stay just under it
 LOG_REQUEST_INTERVAL = 1.1
-LOG_MAX_RETRIES = 6
+MAX_RETRIES = 6
+# Per-request timeout in seconds; Billing Catalog pages are large, so err on the generous side
+REQUEST_TIMEOUT = 60
 
 BILLING_CATALOG = 'https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus'  # Compute Engine
 HOURS_PER_MONTH = 730  # Google's conversion for per-month disk prices
@@ -128,10 +130,17 @@ class Vm:
         return (end - self.created).total_seconds() / 3600
 
     @property
-    def vcpu_hours(self) -> float | None:
-        if self.hours is None or self.vcpus is None:
+    def billable_vcpus(self) -> float | None:
+        """Shared-core types report a raw guestCpus count (e.g. 2 for e2-micro) but bill a fraction."""
+        if self.vcpus is None:
             return None
-        return self.hours * self.vcpus
+        return SHARED_CORE_VCPUS.get(self.machine_type, float(self.vcpus))
+
+    @property
+    def vcpu_hours(self) -> float | None:
+        if self.hours is None or self.billable_vcpus is None:
+            return None
+        return self.hours * self.billable_vcpus
 
     @property
     def overhead_seconds(self) -> float | None:
@@ -147,9 +156,9 @@ class Vm:
     @property
     def cpu_used(self) -> float | None:
         """Mean share of the VM's vCPUs the task kept busy, 0-1."""
-        if self.pcpu is None or not self.vcpus:
+        if self.pcpu is None or not self.billable_vcpus:
             return None
-        return self.pcpu / 100 / self.vcpus
+        return self.pcpu / 100 / self.billable_vcpus
 
     @property
     def memory_used(self) -> float | None:
@@ -205,7 +214,7 @@ class Seqera:
             },
         )
         try:
-            with urllib.request.urlopen(request) as response:  # noqa: S310
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:  # noqa: S310
                 return json.load(response)
         except urllib.error.HTTPError as e:
             sys.exit(
@@ -258,38 +267,54 @@ def gcloud_token() -> str:
         capture_output=True,
         text=True,
         check=True,
+        timeout=REQUEST_TIMEOUT,
     ).stdout.strip()
 
 
-def list_log_page(body: dict, token: str) -> dict:
-    """One entries.list call, backing off on quota (429) and transient (5xx) errors."""
-    for attempt in range(LOG_MAX_RETRIES + 1):
-        request = urllib.request.Request(
-            LOGGING_LIST,
-            data=json.dumps(body).encode(),
-            headers={
-                'Authorization': f'Bearer {token}',
-                'Content-Type': 'application/json',
-            },
-        )
+def _backoff(api_name: str, attempt: int, reason: str) -> None:
+    wait = min(2 ** (attempt + 2), 64)  # 4s .. 64s; quota windows are a minute
+    print(f'{api_name} {reason}, retrying in {wait}s', file=sys.stderr)
+    time.sleep(wait)
+
+
+def request_with_retry(request: urllib.request.Request, api_name: str) -> dict:
+    """Send a prepared request, backing off on 429/5xx, network errors, and malformed JSON."""
+    for attempt in range(MAX_RETRIES + 1):
         try:
-            with urllib.request.urlopen(request) as response:  # noqa: S310 - fixed Google API URL
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:  # noqa: S310 - fixed Google API URL
                 return json.load(response)
         except urllib.error.HTTPError as e:
-            if (
+            retriable = (
                 e.code == HTTPStatus.TOO_MANY_REQUESTS
                 or e.code >= HTTPStatus.INTERNAL_SERVER_ERROR
-            ) and attempt < LOG_MAX_RETRIES:
-                wait = min(
-                    2 ** (attempt + 2), 64
-                )  # 4s .. 64s; the quota window is a minute
-                print(f'Cloud Logging {e.code}, retrying in {wait}s', file=sys.stderr)
-                time.sleep(wait)
+            )
+            if retriable and attempt < MAX_RETRIES:
+                _backoff(api_name, attempt, str(e.code))
                 continue
             sys.exit(
-                f'Cloud Logging API {e.code}: {e.read().decode(errors="replace")[:500]}'
+                f'{api_name} API {e.code}: {e.read().decode(errors="replace")[:500]}'
             )
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            # DNS/TLS failure, connection reset, REQUEST_TIMEOUT expiry, or a truncated/non-JSON body.
+            reason = f'{type(e).__name__}: {e}'
+            if attempt < MAX_RETRIES:
+                _backoff(api_name, attempt, reason[:80])
+                continue
+            sys.exit(f'{api_name} API: {reason}')
     raise AssertionError('unreachable')
+
+
+def list_log_page(body: dict, token: str) -> dict:
+    """One Cloud Logging entries.list call."""
+    request = urllib.request.Request(
+        LOGGING_LIST,
+        data=json.dumps(body).encode(),
+        headers={
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json',
+        },
+    )
+    return request_with_retry(request, 'Cloud Logging')
 
 
 def read_audit_logs(project: str, start: datetime, end: datetime) -> list[dict]:
@@ -371,7 +396,10 @@ def build_vms(entries: list[dict]) -> dict[str, Vm]:
                     'SPOT' if scheduling.get('preemptible') else 'STANDARD'
                 )
                 disks = request.get('disks') or [{}]
-                params = disks[0].get('initializeParams', {})
+                # Pick the disk marked boot=true; data disks may be attached too, and the schema
+                # does not fix their order. Fall back to the first entry if nothing is marked.
+                boot = next((d for d in disks if d.get('boot')), disks[0])
+                params = boot.get('initializeParams', {})
                 if params:
                     vm.disk_type = params.get('diskType', '').rsplit('/', 1)[-1]
                     size = params.get('diskSizeGb')
@@ -405,14 +433,25 @@ def describe_machine_type(
         f'--project={project}',
         '--format=json(guestCpus,memoryMb,isSharedCpu)',
     ]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)  # noqa: S603
-    if not result.returncode:
+    try:
+        result = subprocess.run(  # noqa: S603
+            command,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=REQUEST_TIMEOUT,
+        )
+        error = None if result.returncode == 0 else result.stderr.strip()
+    except subprocess.TimeoutExpired:
+        result = None
+        error = f'timed out after {REQUEST_TIMEOUT}s'
+    if result and result.returncode == 0:
         spec = json.loads(result.stdout)
         return spec['guestCpus'], spec['memoryMb'] / 1024, bool(spec.get('isSharedCpu'))
     if custom := re.search(r'custom-(\d+)-(\d+)', machine_type):
         return int(custom.group(1)), int(custom.group(2)) / 1024, False
     print(
-        f'WARNING: could not describe machine type {machine_type}: {result.stderr.strip()}',
+        f'WARNING: could not describe machine type {machine_type}: {error}',
         file=sys.stderr,
     )
     trailing = re.search(r'-(\d+)$', machine_type)
@@ -461,13 +500,7 @@ class Prices:
                     'x-goog-user-project': project,
                 },
             )
-            try:
-                with urllib.request.urlopen(request) as response:  # noqa: S310
-                    page = json.load(response)
-            except urllib.error.HTTPError as e:
-                sys.exit(
-                    f'Cloud Billing Catalog API {e.code}: {e.read().decode(errors="replace")[:500]}'
-                )
+            page = request_with_retry(request, 'Cloud Billing Catalog')
             skus.extend(page.get('skus', []))
             page_token = page.get('nextPageToken', '')
             if not page_token:
@@ -512,7 +545,7 @@ class Prices:
             rf'{prefix}{re.escape(stem)}( Instance)? Ram running in .+',
             usage_type,
         )
-        vcpus = SHARED_CORE_VCPUS.get(vm.machine_type, vm.vcpus)
+        vcpus = vm.billable_vcpus
         if core is None or ram is None or vcpus is None or vm.memory_gib is None:
             return None
         return core * vcpus + ram * vm.memory_gib
@@ -608,7 +641,7 @@ def print_vms(matched: list[Vm]) -> None:
                 vm_state(vm),
                 fmt_num(vm.hours),
                 fmt_num(vm.vcpu_hours),
-                fmt_num(vm.req_cpus, 'd'),
+                fmt_num(vm.req_cpus, '.0f'),
                 fmt_num(vm.req_memory_gib, '.1f'),
                 fmt_num(vm.pcpu, '.0f'),
                 fmt_pct(vm.cpu_used),
@@ -702,7 +735,7 @@ def print_process_summary(matched: list[Vm]) -> None:
                 '/'.join(sorted({vm.machine_label for vm in vms})),
                 f'{sum(values(vms, "hours")):.2f}',
                 f'{sum(values(vms, "vcpu_hours")):.2f}',
-                distinct(vms, 'req_cpus', 'd'),
+                distinct(vms, 'req_cpus', '.0f'),
                 distinct(vms, 'req_memory_gib', '.1f'),
                 fmt_num(med(vms, 'pcpu'), '.0f'),
                 fmt_num(top(vms, 'pcpu'), '.0f'),
@@ -807,7 +840,7 @@ def main() -> None:
     token = os.environ.get('TOWER_ACCESS_TOKEN')
     if not token:
         sys.exit('TOWER_ACCESS_TOKEN is not set')
-    seqera = Seqera(os.environ.get('TOWER_API_ENDPOINT', DEFAULT_ENDPOINT), token)
+    seqera = Seqera(os.environ.get('TOWER_API_ENDPOINT') or DEFAULT_ENDPOINT, token)
 
     workspace_id = seqera.resolve_workspace(args.workspace)
     workflow = seqera.get(f'/workflow/{args.run}', workspaceId=workspace_id)['workflow']
@@ -829,8 +862,20 @@ def main() -> None:
     start = parse_ts(
         workflow.get('start') or workflow.get('submit') or workflow['dateCreated']
     )
+    if start is None:
+        sys.exit(f'Seqera run {args.run} has no start/submit/dateCreated timestamp')
     complete = parse_ts(workflow.get('complete'))
-    window_end = min((complete or datetime.now(UTC)) + WINDOW_PAD, datetime.now(UTC))
+    now = datetime.now(UTC)
+    if complete:
+        window_end = min(complete + WINDOW_PAD, now)
+    else:
+        # In-flight run: query up to now and warn that very recent VMs may not yet be in the audit log.
+        window_end = now
+        print(
+            f'WARNING: run {args.run} is still {workflow["status"]}; '
+            'VMs created in the last ~2 min may not yet appear in audit logs',
+            file=sys.stderr,
+        )
     print(
         f'Run {args.run} ({workflow.get("runName")}): {workflow["status"]}, '
         f'{fmt_ts(start)} -> {fmt_ts(complete) or "now"} UTC\n'
