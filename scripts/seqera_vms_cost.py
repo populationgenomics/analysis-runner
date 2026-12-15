@@ -43,6 +43,7 @@ import urllib.request
 from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from statistics import median
 
 DEFAULT_ENDPOINT = 'https://api.cloud.seqera.io'
@@ -135,7 +136,11 @@ class Vm:
     @property
     def overhead_seconds(self) -> float | None:
         """VM lifetime not spent in the task script. Only meaningful once the VM is gone."""
-        if self.hours is None or self.task_seconds is None or not (self.deleted or self.preempted):
+        if (
+            self.hours is None
+            or self.task_seconds is None
+            or not (self.deleted or self.preempted)
+        ):
             return None
         return self.hours * 3600 - self.task_seconds
 
@@ -188,28 +193,46 @@ class Seqera:
         self.token = token
 
     def get(self, path: str, **params: str | int | None) -> dict:
-        query = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
+        query = urllib.parse.urlencode(
+            {k: v for k, v in params.items() if v is not None}
+        )
         url = f'{self.endpoint}{path}' + (f'?{query}' if query else '')
         request = urllib.request.Request(  # noqa: S310 - endpoint is the user's own Seqera API
             url,
-            headers={'Authorization': f'Bearer {self.token}', 'Accept': 'application/json'},
+            headers={
+                'Authorization': f'Bearer {self.token}',
+                'Accept': 'application/json',
+            },
         )
         try:
             with urllib.request.urlopen(request) as response:  # noqa: S310
                 return json.load(response)
         except urllib.error.HTTPError as e:
-            sys.exit(f'Seqera API {e.code} for {path}: {e.read().decode(errors="replace")[:500]}')
+            sys.exit(
+                f'Seqera API {e.code} for {path}: {e.read().decode(errors="replace")[:500]}'
+            )
 
     def resolve_workspace(self, workspace: str) -> str:
         """Accept a numeric workspace ID, 'org/workspace', or a bare workspace name (if unambiguous)."""
         if workspace.isdigit():
             return workspace
         user_id = self.get('/user-info')['user']['id']
-        entries = [e for e in self.get(f'/user/{user_id}/workspaces')['orgsAndWorkspaces'] if e.get('workspaceId')]
+        entries = [
+            e
+            for e in self.get(f'/user/{user_id}/workspaces')['orgsAndWorkspaces']
+            if e.get('workspaceId')
+        ]
         org, _, name = workspace.rpartition('/')
-        matches = [e for e in entries if e['workspaceName'] == name and (not org or e['orgName'] == org)]
+        matches = [
+            e
+            for e in entries
+            if e['workspaceName'] == name and (not org or e['orgName'] == org)
+        ]
         if len(matches) != 1:
-            known = '\n  '.join(f'{e["orgName"]}/{e["workspaceName"]} ({e["workspaceId"]})' for e in entries)
+            known = '\n  '.join(
+                f'{e["orgName"]}/{e["workspaceName"]} ({e["workspaceId"]})'
+                for e in entries
+            )
             problem = 'is ambiguous' if matches else 'not found'
             sys.exit(f'Workspace {workspace!r} {problem}. Available:\n  {known}')
         return str(matches[0]['workspaceId'])
@@ -241,21 +264,31 @@ def gcloud_token() -> str:
 def list_log_page(body: dict, token: str) -> dict:
     """One entries.list call, backing off on quota (429) and transient (5xx) errors."""
     for attempt in range(LOG_MAX_RETRIES + 1):
-        request = urllib.request.Request(  # noqa: S310 - fixed Google API URL
+        request = urllib.request.Request(
             LOGGING_LIST,
             data=json.dumps(body).encode(),
-            headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'},
+            headers={
+                'Authorization': f'Bearer {token}',
+                'Content-Type': 'application/json',
+            },
         )
         try:
-            with urllib.request.urlopen(request) as response:  # noqa: S310
+            with urllib.request.urlopen(request) as response:  # noqa: S310 - fixed Google API URL
                 return json.load(response)
         except urllib.error.HTTPError as e:
-            if (e.code == 429 or e.code >= 500) and attempt < LOG_MAX_RETRIES:
-                wait = min(2 ** (attempt + 2), 64)  # 4s .. 64s; the quota window is a minute
+            if (
+                e.code == HTTPStatus.TOO_MANY_REQUESTS
+                or e.code >= HTTPStatus.INTERNAL_SERVER_ERROR
+            ) and attempt < LOG_MAX_RETRIES:
+                wait = min(
+                    2 ** (attempt + 2), 64
+                )  # 4s .. 64s; the quota window is a minute
                 print(f'Cloud Logging {e.code}, retrying in {wait}s', file=sys.stderr)
                 time.sleep(wait)
                 continue
-            sys.exit(f'Cloud Logging API {e.code}: {e.read().decode(errors="replace")[:500]}')
+            sys.exit(
+                f'Cloud Logging API {e.code}: {e.read().decode(errors="replace")[:500]}'
+            )
     raise AssertionError('unreachable')
 
 
@@ -266,12 +299,16 @@ def read_audit_logs(project: str, start: datetime, end: datetime) -> list[dict]:
     """
     log_filter = ' AND '.join(
         [
-            f'logName=("projects/{project}/logs/cloudaudit.googleapis.com%2Factivity" OR '
-            f'"projects/{project}/logs/cloudaudit.googleapis.com%2Fsystem_event")',
+            (
+                f'logName=("projects/{project}/logs/cloudaudit.googleapis.com%2Factivity" OR '
+                f'"projects/{project}/logs/cloudaudit.googleapis.com%2Fsystem_event")'
+            ),
             'resource.type="gce_instance"',
-            '(protoPayload.methodName:"compute.instances.insert" OR '
-            'protoPayload.methodName:"compute.instances.delete" OR '
-            'protoPayload.methodName="compute.instances.preempted")',
+            (
+                '(protoPayload.methodName:"compute.instances.insert" OR '
+                'protoPayload.methodName:"compute.instances.delete" OR '
+                'protoPayload.methodName="compute.instances.preempted")'
+            ),
             'protoPayload.resourceName:"/instances/nf-"',
             f'timestamp>="{start.isoformat()}"',
             f'timestamp<="{end.isoformat()}"',
@@ -354,7 +391,9 @@ def build_vms(entries: list[dict]) -> dict[str, Vm]:
     return vms
 
 
-def describe_machine_type(project: str, zone: str, machine_type: str) -> tuple[int | None, float | None, bool]:
+def describe_machine_type(
+    project: str, zone: str, machine_type: str
+) -> tuple[int | None, float | None, bool]:
     """(vCPUs, memory GiB, shared-core) for a machine type, falling back to parsing the name."""
     command = [
         'gcloud',
@@ -372,7 +411,10 @@ def describe_machine_type(project: str, zone: str, machine_type: str) -> tuple[i
         return spec['guestCpus'], spec['memoryMb'] / 1024, bool(spec.get('isSharedCpu'))
     if custom := re.search(r'custom-(\d+)-(\d+)', machine_type):
         return int(custom.group(1)), int(custom.group(2)) / 1024, False
-    print(f'WARNING: could not describe machine type {machine_type}: {result.stderr.strip()}', file=sys.stderr)
+    print(
+        f'WARNING: could not describe machine type {machine_type}: {result.stderr.strip()}',
+        file=sys.stderr,
+    )
     trailing = re.search(r'-(\d+)$', machine_type)
     return (int(trailing.group(1)) if trailing else None), None, False
 
@@ -383,7 +425,9 @@ def add_machine_specs(project: str, vms: list[Vm]) -> None:
         if not vm.machine_type:
             continue
         if vm.machine_type not in specs:
-            specs[vm.machine_type] = describe_machine_type(project, vm.zone, vm.machine_type)
+            specs[vm.machine_type] = describe_machine_type(
+                project, vm.zone, vm.machine_type
+            )
         vm.vcpus, vm.memory_gib, vm.shared_cpu = specs[vm.machine_type]
 
 
@@ -392,7 +436,11 @@ class Prices:
 
     def __init__(self, regions: set[str], currency: str, project: str):
         self.currency = currency
-        self.skus = [sku for sku in self._fetch(currency, project) if regions & set(sku.get('serviceRegions', []))]
+        self.skus = [
+            sku
+            for sku in self._fetch(currency, project)
+            if regions & set(sku.get('serviceRegions', []))
+        ]
         self.missing: set[str] = set()
 
     @staticmethod
@@ -401,27 +449,38 @@ class Prices:
         skus: list[dict] = []
         page_token = ''
         while True:
-            query = urllib.parse.urlencode({'currencyCode': currency, 'pageSize': 5000, 'pageToken': page_token})
+            query = urllib.parse.urlencode(
+                {'currencyCode': currency, 'pageSize': 5000, 'pageToken': page_token}
+            )
             # x-goog-user-project bills quota to the user's project; without it, quota attaches to a tiny
             # shared pool that any other anonymous caller can push over (429 'RATE_LIMIT_EXCEEDED').
             request = urllib.request.Request(  # noqa: S310 - fixed Google API URL
                 f'{BILLING_CATALOG}?{query}',
-                headers={'Authorization': f'Bearer {token}', 'x-goog-user-project': project},
+                headers={
+                    'Authorization': f'Bearer {token}',
+                    'x-goog-user-project': project,
+                },
             )
             try:
                 with urllib.request.urlopen(request) as response:  # noqa: S310
                     page = json.load(response)
             except urllib.error.HTTPError as e:
-                sys.exit(f'Cloud Billing Catalog API {e.code}: {e.read().decode(errors="replace")[:500]}')
+                sys.exit(
+                    f'Cloud Billing Catalog API {e.code}: {e.read().decode(errors="replace")[:500]}'
+                )
             skus.extend(page.get('skus', []))
             page_token = page.get('nextPageToken', '')
             if not page_token:
                 return skus
 
-    def _rate(self, region: str, pattern: str, usage_type: str | None = None) -> float | None:
+    def _rate(
+        self, region: str, pattern: str, usage_type: str | None = None
+    ) -> float | None:
         """Unit price of the one SKU in the region whose description matches, top tier (past any free tier)."""
         for sku in self.skus:
-            if region not in sku.get('serviceRegions', []) or not re.fullmatch(pattern, sku['description']):
+            if region not in sku.get('serviceRegions', []) or not re.fullmatch(
+                pattern, sku['description']
+            ):
                 continue
             if usage_type and sku['category']['usageType'] != usage_type:
                 continue
@@ -443,8 +502,16 @@ class Prices:
         spot = vm.provisioning in {'SPOT', 'PREEMPTIBLE'}
         prefix = 'Spot Preemptible ' if spot else ''
         usage_type = 'Preemptible' if spot else 'OnDemand'
-        core = self._rate(vm.region, rf'{prefix}{re.escape(stem)}( Instance)? Core running in .+', usage_type)
-        ram = self._rate(vm.region, rf'{prefix}{re.escape(stem)}( Instance)? Ram running in .+', usage_type)
+        core = self._rate(
+            vm.region,
+            rf'{prefix}{re.escape(stem)}( Instance)? Core running in .+',
+            usage_type,
+        )
+        ram = self._rate(
+            vm.region,
+            rf'{prefix}{re.escape(stem)}( Instance)? Ram running in .+',
+            usage_type,
+        )
         vcpus = SHARED_CORE_VCPUS.get(vm.machine_type, vm.vcpus)
         if core is None or ram is None or vcpus is None or vm.memory_gib is None:
             return None
@@ -467,7 +534,10 @@ def add_costs(prices: Prices, vms: list[Vm]) -> None:
         if compute is not None and disk is not None:
             vm.cost = (compute + disk) * max(vm.hours, MIN_BILLED_HOURS)
     if prices.missing:
-        print(f'WARNING: no list price found for: {", ".join(sorted(prices.missing))}', file=sys.stderr)
+        print(
+            f'WARNING: no list price found for: {", ".join(sorted(prices.missing))}',
+            file=sys.stderr,
+        )
 
 
 def add_task_usage(vm: Vm, tasks: list[dict]) -> None:
@@ -488,7 +558,9 @@ def add_task_usage(vm: Vm, tasks: list[dict]) -> None:
     vm.task_seconds = sum(runtimes) / 1000 if runtimes else None
 
 
-def match_vms(vms: dict[str, Vm], job_to_tasks: dict[str, list[dict]], launcher_prefix: str) -> list[Vm]:
+def match_vms(
+    vms: dict[str, Vm], job_to_tasks: dict[str, list[dict]], launcher_prefix: str
+) -> list[Vm]:
     """Keep the run's head job VM and the VMs of its tasks' Batch jobs; drop every other nf- VM in the window."""
     matched: list[Vm] = []
     for vm in vms.values():
@@ -506,7 +578,11 @@ def match_vms(vms: dict[str, Vm], job_to_tasks: dict[str, list[dict]], launcher_
 def print_table(rows: list[list[str]]) -> None:
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for index, row in enumerate(rows):
-        print('  '.join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip())
+        print(
+            '  '.join(
+                cell.ljust(width) for cell, width in zip(row, widths, strict=True)
+            ).rstrip()
+        )
         if index == 0:
             print('  '.join('-' * width for width in widths))
 
@@ -566,7 +642,9 @@ def print_machine_summary(matched: list[Vm]) -> None:
         ]
 
     rows = [['machine', 'model', 'vms', 'vm_h', 'vcpu_h', 'preempted', 'cost']]
-    rows.extend(row(machine, model, vms) for (machine, model), vms in sorted(groups.items()))
+    rows.extend(
+        row(machine, model, vms) for (machine, model), vms in sorted(groups.items())
+    )
     rows.append(row('total', '', [vm for vms in groups.values() for vm in vms]))
     print_table(rows)
 
@@ -597,11 +675,26 @@ def print_process_summary(matched: list[Vm]) -> None:
             groups[','.join(short_process(p) for p in vm.processes)].append(vm)
 
     header = 'process vms machines vm_h vcpu_h req_cpu req_mem med_cpu% max_cpu% med_cpu_used max_peak_mem'
-    rows = [[*header.split(), 'max_mem_used', 'med_task_s', 'med_overhead_s', 'overhead_share', 'cost']]
-    for process, vms in sorted(groups.items(), key=lambda item: -sum(values(item[1], 'vcpu_hours'))):
+    rows = [
+        [
+            *header.split(),
+            'max_mem_used',
+            'med_task_s',
+            'med_overhead_s',
+            'overhead_share',
+            'cost',
+        ]
+    ]
+    for process, vms in sorted(
+        groups.items(), key=lambda item: -sum(values(item[1], 'vcpu_hours'))
+    ):
         finished = [vm for vm in vms if vm.overhead_seconds is not None]
         finished_seconds = sum(vm.hours * 3600 for vm in finished)
-        overhead_share = sum(values(finished, 'overhead_seconds')) / finished_seconds if finished_seconds else None
+        overhead_share = (
+            sum(values(finished, 'overhead_seconds')) / finished_seconds
+            if finished_seconds
+            else None
+        )
         rows.append(
             [
                 process,
@@ -640,17 +733,25 @@ def print_report(matched: list[Vm], currency: str) -> None:
         'compute + boot disk)\n'
     )
     print_machine_summary(matched)
-    print('\nPer process (cpu% is the mean over the task, 100 = one core busy; *_used are shares of the VM)\n')
+    print(
+        '\nPer process (cpu% is the mean over the task, 100 = one core busy; *_used are shares of the VM)\n'
+    )
     print_process_summary(matched)
 
 
-def write_outputs(matched: list[Vm], tsv_path: str | None, json_path: str | None) -> None:
+def write_outputs(
+    matched: list[Vm], tsv_path: str | None, json_path: str | None
+) -> None:
     def rounded(value: float | None, digits: int) -> float | None:
         return None if value is None else round(value, digits)
 
     records = [
         {
-            **{k: v for k, v in asdict(vm).items() if k not in {'created', 'deleted', 'preempted'}},
+            **{
+                k: v
+                for k, v in asdict(vm).items()
+                if k not in {'created', 'deleted', 'preempted'}
+            },
             'created': vm.created.isoformat() if vm.created else None,
             'deleted': vm.deleted.isoformat() if vm.deleted else None,
             'preempted': vm.preempted.isoformat() if vm.preempted else None,
@@ -671,17 +772,36 @@ def write_outputs(matched: list[Vm], tsv_path: str | None, json_path: str | None
             writer = csv.DictWriter(handle, fieldnames=list(records[0]), delimiter='\t')
             writer.writeheader()
             for record in records:
-                writer.writerow({k: ','.join(map(str, v)) if isinstance(v, list) else v for k, v in record.items()})
+                writer.writerow(
+                    {
+                        k: ','.join(map(str, v)) if isinstance(v, list) else v
+                        for k, v in record.items()
+                    }
+                )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('-w', '--workspace', required=True, help='Workspace name, org/workspace, or numeric ID')
-    parser.add_argument('-r', '--run', required=True, help='Seqera run ID, e.g. 1EGEBkBxBvk8RS')
-    parser.add_argument('--project', help="GCP project override (default: from the run's compute environment)")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        '-w',
+        '--workspace',
+        required=True,
+        help='Workspace name, org/workspace, or numeric ID',
+    )
+    parser.add_argument(
+        '-r', '--run', required=True, help='Seqera run ID, e.g. 1EGEBkBxBvk8RS'
+    )
+    parser.add_argument(
+        '--project',
+        help="GCP project override (default: from the run's compute environment)",
+    )
     parser.add_argument('--tsv', help='Also write one row per VM to this TSV')
     parser.add_argument('--json', help='Also write one object per VM to this JSON file')
-    parser.add_argument('--currency', default='AUD', help='Currency for list-price costs (default: AUD)')
+    parser.add_argument(
+        '--currency', default='AUD', help='Currency for list-price costs (default: AUD)'
+    )
     args = parser.parse_args()
 
     token = os.environ.get('TOWER_ACCESS_TOKEN')
@@ -691,9 +811,13 @@ def main() -> None:
 
     workspace_id = seqera.resolve_workspace(args.workspace)
     workflow = seqera.get(f'/workflow/{args.run}', workspaceId=workspace_id)['workflow']
-    compute_env = seqera.get(f'/workflow/{args.run}/launch', workspaceId=workspace_id)['launch']['computeEnv']
+    compute_env = seqera.get(f'/workflow/{args.run}/launch', workspaceId=workspace_id)[
+        'launch'
+    ]['computeEnv']
     if compute_env.get('platform') != 'google-batch' and not args.project:
-        sys.exit(f'Compute env {compute_env.get("name")} is {compute_env.get("platform")}, not google-batch')
+        sys.exit(
+            f'Compute env {compute_env.get("name")} is {compute_env.get("platform")}, not google-batch'
+        )
     project = args.project or compute_env['config']['projectId']
 
     tasks = seqera.tasks(args.run, workspace_id)
@@ -702,7 +826,9 @@ def main() -> None:
         if task.get('nativeId'):
             job_to_tasks[task['nativeId'].split('/')[0]].append(task)
 
-    start = parse_ts(workflow.get('start') or workflow.get('submit') or workflow['dateCreated'])
+    start = parse_ts(
+        workflow.get('start') or workflow.get('submit') or workflow['dateCreated']
+    )
     complete = parse_ts(workflow.get('complete'))
     window_end = min((complete or datetime.now(UTC)) + WINDOW_PAD, datetime.now(UTC))
     print(
