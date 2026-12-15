@@ -1,11 +1,9 @@
 import dataclasses
 import datetime
-import json
 from shlex import quote
 
 from aiohttp import ClientSession, web
 from util import (
-    PUBSUB_TOPIC,
     check_branch_contains_commit,
     check_dataset_and_group,
     check_environment_variables,
@@ -19,8 +17,8 @@ from util import (
     get_baseline_run_config,
     get_email_from_request,
     get_hail_token,
-    get_publisher,
     get_server_config,
+    log_submission_to_metamist,
     validate_output_dir,
     write_config,
 )
@@ -223,10 +221,9 @@ def add_analysis_runner_routes(routes: web.RouteTableDef):
             environment=job_config.cloud_environment,
         )
 
-        # Publish the metadata to Pub/Sub.
+        # Publish the metadata to Metamist.
         metadata['batch_url'] = url
-        publisher = get_publisher()
-        publisher.publish(PUBSUB_TOPIC, json.dumps(metadata).encode('utf-8')).result()
+        await log_submission_to_metamist(metadata)
 
         return web.Response(text=f'{url}/jobs/1\n')
 
