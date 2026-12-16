@@ -1,6 +1,12 @@
 import requests
 from aiohttp import web
-from seqera_api import SeqeraApiClient
+from metamist_util import log_submission_to_metamist
+from seqera_api import (
+    BATCH_URL_UNAVAILABLE,
+    CONFIG_PENDING,
+    SEQERA_STATUS_KEY,
+    SeqeraApiClient,
+)
 from util import (
     GithubUrl,
     check_allowed_repos,
@@ -11,7 +17,6 @@ from util import (
     get_email_from_request,
     get_file_at_commit,
     get_server_config,
-    log_submission_to_metamist,
 )
 
 from cpg_utils.config import AR_GUID_NAME
@@ -150,21 +155,17 @@ def add_seqera_routes(routes: web.RouteTableDef):
             'script': main_script,
             'description': params.get('description'),
             'environment': cloud_environment,
-            'meta': {
-                'workflow_id': workflow_id,
-                'seqera_status': 'PENDING',
-            },
+            'meta': {'workflow_id': workflow_id, SEQERA_STATUS_KEY: CONFIG_PENDING},
         }
 
         try:
             where = f' at [{seqera.org_name} / {seqera.workspace_name}] workspace'
-            url = f'{seqera.server_url}/orgs/{seqera.org_name}/workspaces/{seqera.workspace_name}/watch/{workflow_id}'
+            url = seqera.workflow_url(workflow_id)
             metadata['batch_url'] = url
         except (requests.HTTPError, KeyError):
             where = ''
-            placeholder = 'URL unavailable'
-            url = f'[{placeholder}]'
-            metadata['batch_url'] = placeholder.upper()
+            url = '[URL unavailable]'  # The scheduled job will resolve this field and update the Metamist entry later
+            metadata['batch_url'] = BATCH_URL_UNAVAILABLE
 
         await log_submission_to_metamist(metadata)
 
