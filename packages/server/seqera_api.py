@@ -6,8 +6,8 @@ from cachetools.func import lru_cache
 from util import get_seqera_config, read_ar_secret
 
 SEQERA_STATUS_KEY = 'seqera_status'
-CONFIG_PENDING = 'CONFIG_PENDING'
-BATCH_URL_UNAVAILABLE = 'URL_UNAVAILABLE'
+CONFIG_PENDING = 'PENDING'
+BATCH_URL_UNAVAILABLE = 'URL UNAVAILABLE'
 # Metamist meta key, set when the entry is reused for a resumed run
 UPDATED_TIMESTAMP_KEY = 'updated_timestamp'
 
