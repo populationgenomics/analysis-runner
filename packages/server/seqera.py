@@ -5,6 +5,7 @@ from typing import Any
 
 import requests
 from aiohttp import web
+from metamist_util import log_submission_to_metamist
 from seqera_api import (
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
@@ -23,8 +24,6 @@ from util import (
     get_email_from_request,
     get_file_at_commit,
     get_server_config,
-    log_submission_to_metamist,
-    update_submission_in_metamist,
 )
 
 from cpg_utils.config import AR_GUID_NAME

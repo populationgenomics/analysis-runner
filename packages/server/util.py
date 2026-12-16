@@ -4,7 +4,6 @@ Utility methods for analysis-runner server
 
 import asyncio
 import json
-import logging
 import os
 import random
 import urllib.parse
@@ -77,20 +76,6 @@ def get_server_config() -> dict:
     raise web.HTTPInternalServerError(reason='Failed to read server-config secret')
 
 
-# cache the result for 60 seconds, so we can call this function multiple times
-@ttl_cache(maxsize=1, ttl=600)
-def get_seqera_config() -> dict:
-    config = os.getenv('SEQERA_PLATFORM_CONFIG')
-    if config is None:
-        config = read_secret(ANALYSIS_RUNNER_PROJECT_ID, 'seqera-platform-config')
-    if config is None:
-        raise web.HTTPInternalServerError(
-            reason='Failed to read seqera-platform-config secret'
-        )
-
-    return json.loads(config)
-
-
 @ttl_cache(maxsize=1, ttl=60)
 def get_github_token() -> str:
     """Get the GitHub token from the secret manager. In theory we could allow this
@@ -102,16 +87,6 @@ def get_github_token() -> str:
         raise web.HTTPInternalServerError(reason='Failed to read github-token secret')
 
     return github_token
-
-
-def read_ar_secret(secret_name: str) -> str:
-    """Read a secret stored in the analysis-runner project."""
-    value = read_secret(ANALYSIS_RUNNER_PROJECT_ID, secret_name)
-    if value is None:
-        raise web.HTTPInternalServerError(
-            reason='Failed to read analysis-runner secret'
-        )
-    return value
 
 
 def get_email_from_request(request: web.Request) -> str:
