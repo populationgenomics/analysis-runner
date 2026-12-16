@@ -5,7 +5,7 @@ from typing import Any
 
 import requests
 from aiohttp import web
-from metamist_util import log_submission_to_metamist
+from metamist_util import log_submission_to_metamist, update_submission_in_metamist
 from seqera_api import (
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
@@ -360,7 +360,7 @@ async def log_resume_to_metamist(
     url: str | None,
 ) -> None:
     updated_metadata = {
-        'configPath': None,
+        'configPath': str(None),
         'batchUrl': url or BATCH_URL_UNAVAILABLE,
         'submittingUser': email,
         'meta': {

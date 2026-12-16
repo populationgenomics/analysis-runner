@@ -141,12 +141,6 @@ class SeqeraApiClient:
         response = self.get(f'compute-envs/{cenv_id}', params=self.workspace_param)
         return response['computeEnv']
 
-    def workflow_url(self, workflow_id: str) -> str:
-        return (
-            f'{self.server_url}/orgs/{self.org_name}'
-            f'/workspaces/{self.workspace_name}/watch/{workflow_id}'
-        )
-
     def describe_workflow(self, workflow_id: str) -> dict:
         response = self.get(f'workflow/{workflow_id}', params=self.workspace_param)
         return response['workflow']

@@ -2,7 +2,6 @@
 Utility methods for analysis-runner server
 """
 
-import asyncio
 import json
 import os
 import random
@@ -10,24 +9,15 @@ import urllib.parse
 import uuid
 from typing import Any, Self
 
-import aiohttp
 import toml
 from aiohttp import ClientSession, web
 from cachetools.func import ttl_cache
 from cloudpathlib import AnyPath
-from gql.transport.exceptions import TransportQueryError, TransportServerError
-from tenacity import (
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential_jitter,
-)
 
 from cpg_utils.cloud import email_from_id_token, read_secret
 from cpg_utils.config import AR_GUID_NAME, get_cpg_namespace, update_dict
 from cpg_utils.constants import DEFAULT_GITHUB_ORGANISATION
 from cpg_utils.membership import is_member_in_cached_group
-from metamist.graphql import gql, query_async
 
 ANALYSIS_RUNNER_PROJECT_ID = os.getenv('ANALYSIS_RUNNER_PROJECT_ID', 'analysis-runner')
 GITHUB_ORG = 'populationgenomics'
@@ -507,113 +497,3 @@ def check_environment_variables(environment_variables: dict | None):
             'Some environment_variables values were not strings, got '
             + ', '.join(invalid_env_vars),
         )
-
-
-CREATE_SUBMISSION_MUTATION = gql(
-    """
-    mutation CreateAnalysisRunnerLog(
-        $project: String!, $analysisRunner: AnalysisRunnerInput!
-    ) {
-        analysisRunner {
-            createAnalysisRunnerLog(project: $project, analysisRunner: $analysisRunner)
-        }
-    }
-    """
-)
-
-
-@retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential_jitter(
-        initial=1,
-        jitter=1,
-    ),
-    # Server (5xx) and connection errors, not errors in the GraphQL response
-    retry=retry_if_exception_type(
-        (TransportServerError, aiohttp.ClientError, asyncio.TimeoutError)
-    ),
-)
-async def _create_metamist_log(project: str, analysis_runner: dict[str, Any]) -> None:
-    await query_async(
-        CREATE_SUBMISSION_MUTATION,
-        {'project': project, 'analysisRunner': analysis_runner},
-    )
-
-
-def _optional_str(value: Any) -> str | None:
-    return None if value is None else str(value)
-
-
-async def log_submission_to_metamist(metadata: dict) -> None:
-    """
-    Record the submission in Metamist. Retry on errors
-    """
-    project = metadata['dataset']
-    if metadata['accessLevel'] == 'test':
-        project += '-test'
-
-    ar_guid = str(metadata.get(AR_GUID_NAME))
-    metamist_log = {
-        'arGuid': ar_guid,
-        'accessLevel': str(metadata.get('accessLevel')),
-        'repository': str(metadata.get('repo')),
-        'commit': str(metadata.get('commit')),
-        'script': str(metadata.get('script')),
-        'description': str(metadata.get('description')),
-        'driverImage': str(metadata.get('driverImage')),
-        'environment': str(metadata.get('environment')),
-        'batchUrl': str(metadata.get('batch_url')),
-        'submittingUser': str(metadata.get('user')),
-        'outputPath': str(metadata.get('output')),
-        'meta': metadata.get('meta', {}) or {},
-        'configPath': _optional_str(metadata.get('configPath')),
-        'hailVersion': _optional_str(metadata.get('hailVersion')),
-        'cwd': _optional_str(metadata.get('cwd')),
-    }
-    try:
-        await _create_metamist_log(project, metamist_log)
-    except Exception as e:
-        # A previous attempt has inserted the entry.
-        already_exists = isinstance(e, TransportQueryError) and any(
-            'already exists' in error.get('message', '') for error in e.errors or []
-        )
-        if not already_exists:
-            logging.exception(
-                f'Failed to create analysis-runner log in metamist for {ar_guid}, '
-                f'AR record: {json.dumps(metamist_log, default=str)}',
-            )
-            return
-
-    logging.info(f'Created analysis-runner log in metamist for {ar_guid}')
-
-
-UPDATE_SUBMISSION_MUTATION = gql(
-    """
-    mutation UpdateAnalysisRunnerLog(
-        $arGuid: String!, $update: AnalysisRunnerUpdateInput!
-    ) {
-        analysisRunner {
-            updateAnalysisRunnerLog(arGuid: $arGuid, arUpdateInput: $update) {
-                arGuid
-            }
-        }
-    }
-    """
-)
-
-
-async def update_submission_in_metamist(
-    ar_guid: str, updated_metadata: dict[str, Any]
-) -> None:
-    try:
-        await query_async(
-            UPDATE_SUBMISSION_MUTATION, {'arGuid': ar_guid, 'update': updated_metadata}
-        )
-    except Exception:
-        logging.exception(
-            f'Failed to update analysis-runner log in metamist for {ar_guid}, '
-            f'updated entry: {json.dumps(updated_metadata, default=str)}',
-        )
-        return
-
-    logging.info(f'Updated analysis-runner log in metamist for {ar_guid}')

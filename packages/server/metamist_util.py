@@ -1,8 +1,10 @@
+import asyncio
 import json
 import logging
-from http import HTTPStatus
 from typing import Any
 
+import aiohttp
+from gql.transport.exceptions import TransportQueryError, TransportServerError
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -11,8 +13,7 @@ from tenacity import (
 )
 
 from cpg_utils.config import AR_GUID_NAME
-from metamist.apis import AnalysisRunnerApi
-from metamist.exceptions import ApiException, ServiceException
+from metamist.graphql import gql, query_async
 
 # test access level runs are logged in the dataset's test project in Metamist
 TEST_PROJECT_SUFFIX = '-test'
@@ -32,16 +33,35 @@ def get_dataset(metamist_project: str, access_level: str) -> str:
     return metamist_project
 
 
+CREATE_SUBMISSION_MUTATION = gql(
+    """
+    mutation CreateAnalysisRunnerLog(
+        $project: String!, $analysisRunner: AnalysisRunnerInput!
+    ) {
+        analysisRunner {
+            createAnalysisRunnerLog(project: $project, analysisRunner: $analysisRunner)
+        }
+    }
+    """
+)
+
+
 @retry(
     stop=stop_after_attempt(3),
     wait=wait_exponential_jitter(
         initial=1,
         jitter=1,
     ),
-    retry=retry_if_exception_type(ServiceException),
+    # Server (5xx) and connection errors, not errors in the GraphQL response
+    retry=retry_if_exception_type(
+        (TransportServerError, aiohttp.ClientError, asyncio.TimeoutError)
+    ),
 )
-async def _create_metamist_log(m_log: dict[str, Any]) -> None:
-    await AnalysisRunnerApi().create_analysis_runner_log_async(**m_log)
+async def _create_metamist_log(project: str, analysis_runner: dict[str, Any]) -> None:
+    await query_async(
+        CREATE_SUBMISSION_MUTATION,
+        {'project': project, 'analysisRunner': analysis_runner},
+    )
 
 
 async def log_submission_to_metamist(metadata: dict) -> None:
@@ -52,28 +72,30 @@ async def log_submission_to_metamist(metadata: dict) -> None:
 
     ar_guid = str(metadata.get(AR_GUID_NAME))
     metamist_log = {
-        'project': project,
-        'ar_guid': ar_guid,
-        'access_level': str(metadata.get('accessLevel')),
+        'arGuid': ar_guid,
+        'accessLevel': str(metadata.get('accessLevel')),
         'repository': str(metadata.get('repo')),
         'commit': str(metadata.get('commit')),
         'script': str(metadata.get('script')),
         'description': str(metadata.get('description')),
-        'driver_image': str(metadata.get('driverImage')),
-        'config_path': str(metadata.get('configPath')),
+        'driverImage': str(metadata.get('driverImage')),
         'environment': str(metadata.get('environment')),
-        'batch_url': str(metadata.get('batch_url')),
-        'submitting_user': str(metadata.get('user')),
-        'output_path': str(metadata.get('output')),
-        'request_body': metadata.get('meta', {}) or {},
-        'hail_version': str(metadata.get('hailVersion')),
+        'batchUrl': str(metadata.get('batch_url')),
+        'submittingUser': str(metadata.get('user')),
+        'outputPath': str(metadata.get('output')),
+        'meta': metadata.get('meta', {}) or {},
+        'configPath': str(metadata.get('configPath')),
+        'hailVersion': str(metadata.get('hailVersion')),
         'cwd': str(metadata.get('cwd')),
     }
     try:
-        await _create_metamist_log(metamist_log)
+        await _create_metamist_log(project, metamist_log)
     except Exception as e:
-        # A 409 indicates that a previous attempt has inserted the entry
-        if not (isinstance(e, ApiException) and e.status == HTTPStatus.CONFLICT):
+        # A previous attempt has inserted the entry.
+        already_exists = isinstance(e, TransportQueryError) and any(
+            'already exists' in error.get('message', '') for error in e.errors or []
+        )
+        if not already_exists:
             logging.exception(
                 f'Failed to create analysis-runner log in metamist for {ar_guid}, '
                 f'AR record: {json.dumps(metamist_log, default=str)}',
@@ -81,3 +103,35 @@ async def log_submission_to_metamist(metadata: dict) -> None:
             return
 
     logging.info(f'Created analysis-runner log in metamist for {ar_guid}')
+
+
+UPDATE_SUBMISSION_MUTATION = gql(
+    """
+    mutation UpdateAnalysisRunnerLog(
+        $arGuid: String!, $update: AnalysisRunnerUpdateInput!
+    ) {
+        analysisRunner {
+            updateAnalysisRunnerLog(arGuid: $arGuid, arUpdateInput: $update) {
+                arGuid
+            }
+        }
+    }
+    """
+)
+
+
+async def update_submission_in_metamist(
+    ar_guid: str, updated_metadata: dict[str, Any]
+) -> None:
+    try:
+        await query_async(
+            UPDATE_SUBMISSION_MUTATION, {'arGuid': ar_guid, 'update': updated_metadata}
+        )
+    except Exception:
+        logging.exception(
+            f'Failed to update analysis-runner log in metamist for {ar_guid}, '
+            f'updated entry: {json.dumps(updated_metadata, default=str)}',
+        )
+        return
+
+    logging.info(f'Updated analysis-runner log in metamist for {ar_guid}')
