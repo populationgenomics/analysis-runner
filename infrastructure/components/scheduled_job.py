@@ -19,6 +19,9 @@ ORG_ID = config.require('org_id')
 SECRET_NAMES: list[str] = config.require_object('scheduled_job_secrets')
 JOB_ENV_VARIABLES: dict[str, str] = config.get_object('scheduled_job_env') or {}
 
+# 50 mins for Cloud run schedule job to timeout
+JOB_TIMEOUT_SECONDS = 3000
+
 SCHEDULED_JOB = 'scheduled-job'
 
 NOTIFICATION_CHANNEL = config.require('notification_channel')
@@ -80,6 +83,7 @@ def create_scheduled_job_resources(
                 # Unresolved entries are retried by the next scheduled run
                 # The cloud run job has default timeout of 10 mins
                 max_retries=0,
+                timeout=f'{JOB_TIMEOUT_SECONDS}s',
                 containers=[
                     gcp.cloudrunv2.JobTemplateTemplateContainerArgs(
                         # The server image also contains the job
