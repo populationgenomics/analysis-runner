@@ -17,6 +17,7 @@ from metamist.graphql import gql, query_async
 
 # test access level runs are logged in the dataset's test project in Metamist
 TEST_PROJECT_SUFFIX = '-test'
+METAMIST_CONFLICT_CODE = 'CONFLICT'
 
 
 def get_metamist_project(dataset: str, access_level: str) -> str:
@@ -93,7 +94,8 @@ async def log_submission_to_metamist(metadata: dict) -> None:
     except Exception as e:
         # A previous attempt has inserted the entry.
         already_exists = isinstance(e, TransportQueryError) and any(
-            'already exists' in error.get('message', '') for error in e.errors or []
+            (error.get('extensions') or {}).get('code') == METAMIST_CONFLICT_CODE
+            for error in e.errors or []
         )
         if not already_exists:
             logging.exception(
@@ -135,3 +137,22 @@ async def update_submission_in_metamist(
         return
 
     logging.info(f'Updated analysis-runner log in metamist for {ar_guid}')
+
+
+ENTRY_BY_AR_GUID_QUERY = gql(
+    """
+    query EntryByArGuid($project: String!, $arGuid: String!) {
+        analysisRunnerLogs(project: {eq: $project}, arGuid: {eq: $arGuid}) {
+            arGuid
+            meta
+        }
+    }
+    """
+)
+
+
+async def get_entries_by_ar_guid(metamist_project: str, ar_guid: str) -> list[dict]:
+    response = await query_async(
+        ENTRY_BY_AR_GUID_QUERY, {'project': metamist_project, 'arGuid': ar_guid}
+    )
+    return response['analysisRunnerLogs']

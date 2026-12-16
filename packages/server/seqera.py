@@ -5,7 +5,12 @@ from typing import Any
 
 import requests
 from aiohttp import web
-from metamist_util import log_submission_to_metamist, update_submission_in_metamist
+from metamist_util import (
+    get_entries_by_ar_guid,
+    get_metamist_project,
+    log_submission_to_metamist,
+    update_submission_in_metamist,
+)
 from seqera_api import (
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
@@ -68,6 +73,7 @@ async def parse_repository(repository: str) -> tuple[str, str]:
 
 SYNTAX_PARSERS = ('v1', 'v2')
 DEFAULT_SYNTAX_PARSER = 'v2'
+MAX_RUN_NAME_LENGTH = 80
 
 
 def apply_seqera_launch_options(params: dict) -> None:
@@ -85,7 +91,7 @@ def sanitise_run_name(name: str) -> str:
         name = f'X{name}'
 
     name = ''.join(c if c.isalnum() or c in '-_' else '_' for c in name)
-    return name[:80]
+    return name[:MAX_RUN_NAME_LENGTH]
 
 
 async def read_seqera_request(request: web.Request) -> tuple[str, dict, str, dict]:
@@ -182,6 +188,25 @@ def get_source_launch(seqera: SeqeraApiClient, params: dict) -> tuple[dict, str]
     return source_launch, get_source_ar_guid(source_launch)
 
 
+async def check_ar_guid_matches_run(
+    ar_guid: str, workflow_id: str, dataset: str, access_level: str
+) -> None:
+
+    metamist_project = get_metamist_project(dataset, access_level)
+    entries = await get_entries_by_ar_guid(metamist_project, ar_guid)
+    if not entries:
+        raise web.HTTPNotFound(
+            reason=f'Could not find an analysis-runner entry in Metamist for workflow AR GUID {ar_guid} '
+        )
+    meta = entries[0].get('meta') or {}
+    run_ids = {meta.get('workflow_id'), *(meta.get('session_workflow_ids') or [])}
+    if workflow_id not in run_ids:
+        raise web.HTTPBadRequest(
+            reason=f'Workflow id {workflow_id} does not match the analysis-runner '
+            f'entry {ar_guid} in Metamist'
+        )
+
+
 async def check_source_pipeline(
     pipeline: str, commit: str, params: dict, dataset_config: dict
 ) -> str:
@@ -241,6 +266,9 @@ async def resume_run(
     """
     source_id = params['workflow_id']
     source_launch, ar_guid = get_source_launch(seqera, params)
+    await check_ar_guid_matches_run(
+        ar_guid, source_id, params['dataset'], params['access_level']
+    )
 
     # The original run is one of its session's runs, so it is taken from that list
     session_id = source_launch['sessionId']
@@ -286,7 +314,8 @@ async def resume_run(
         # The original run was itself a resume: drop its version.
         # Based on {user_name}-{commit}-{main_script} format
         run_name = re.sub(r'-\d+$', '', run_name)
-    run_name = f'{run_name}-{len(workflows_of_session_id) + 1}'
+    suffix = f'-{len(workflows_of_session_id) + 1}'
+    run_name = run_name[: MAX_RUN_NAME_LENGTH - len(suffix)].rstrip('-_') + suffix
 
     workflow_id = submit_from_source_launch(
         seqera,
