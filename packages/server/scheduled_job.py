@@ -113,9 +113,6 @@ def fetch_workflow(entry: dict, seqera: SeqeraApiClient) -> dict:
 
 def get_entry_age(entry: dict) -> datetime.timedelta:
     created = datetime.datetime.fromisoformat(entry['timestamp'])
-    if created.tzinfo is None:
-        # MariaDB Metamist stores the timestamp without a timezone, in UTC
-        created = created.replace(tzinfo=datetime.timezone.utc)
     return datetime.datetime.now(datetime.timezone.utc) - created
 
 

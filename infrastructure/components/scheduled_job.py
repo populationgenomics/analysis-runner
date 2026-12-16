@@ -248,7 +248,8 @@ def _create_alerts(
     )
 
     # Triggers an alert if the scheduled job keeps on failing
-    # Alert will trigger if it had continuously failed over 30 mins
+    # The job runs every 5 mins (6 runs per 30 mins). Alert triggers if more than 3 runs
+    # failed in 30 mins, so it still fires if a run is skipped or only most runs fail
     failed_runs_alert = gcp.monitoring.AlertPolicy(
         f'{SCHEDULED_JOB}-failed-runs-alert',
         project=PROJECT,
@@ -257,7 +258,7 @@ def _create_alerts(
         notification_channels=[NOTIFICATION_CHANNEL],
         conditions=[
             gcp.monitoring.AlertPolicyConditionArgs(
-                display_name='All runs failed for 30 min',
+                display_name='Most runs failed in 30 min',
                 condition_threshold=gcp.monitoring.AlertPolicyConditionConditionThresholdArgs(
                     filter=job.name.apply(
                         lambda name: (
@@ -268,7 +269,7 @@ def _create_alerts(
                         )
                     ),
                     comparison='COMPARISON_GT',
-                    threshold_value=5,
+                    threshold_value=3,
                     duration='60s',
                     aggregations=[
                         gcp.monitoring.AlertPolicyConditionConditionThresholdAggregationArgs(
@@ -287,7 +288,7 @@ def _create_alerts(
         documentation=gcp.monitoring.AlertPolicyDocumentationArgs(
             subject='Analysis Runner Scheduled Job: job keeps failing',
             mime_type='text/markdown',
-            content='Every scheduled job run in the last 30 min failed.',
+            content='More than 3 of the scheduled job runs in the last 30 min failed.',
         ),
     )
 
