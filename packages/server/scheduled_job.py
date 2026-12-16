@@ -91,7 +91,7 @@ def get_pending_entries(project_names: list[str]) -> list[dict]:
         PENDING_ENTRIES_QUERY,
         {
             'projectNames': project_names,
-            'configPathUnset':  str(None),
+            'configPathUnset': str(None),
             'meta': {SEQERA_STATUS_KEY: {'eq': CONFIG_PENDING}},
         },
     )
