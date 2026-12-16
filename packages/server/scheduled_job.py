@@ -23,7 +23,8 @@ from metamist.graphql import gql, query
 
 CONFIG_PATH_PREFIX = os.environ['CONFIG_PATH_PREFIX']
 
-JOB_DEADLINE_SECONDS = int(os.getenv('JOB_DEADLINE_SECONDS', '240'))
+# Increase timeout for the first run
+JOB_DEADLINE_SECONDS = int(os.getenv('JOB_DEADLINE_SECONDS', '2400'))
 UNRESOLVED_AFTER = datetime.timedelta(hours=2)
 
 CONFIG_UNRESOLVED = 'CONFIG_UNRESOLVED'  # A custom status
@@ -43,9 +44,13 @@ MY_PROJECTS_QUERY = gql(
 # This query pulls all the unresolved entries belonging to the input projects
 PENDING_ENTRIES_QUERY = gql(
     """
-    query PendingAnalysisRunners($projectNames: [String!]!, $meta: JSON!) {
+    query PendingAnalysisRunners(
+        $projectNames: [String!]!, $configPathUnset: String!, $meta: JSON!
+    ) {
         analysisRunnerLogs(
-            project: {in_: $projectNames}, configPath: {isnull: true}, meta: $meta
+            project: {in_: $projectNames},
+            configPath: {eq: $configPathUnset},
+            meta: $meta
         ) {
             arGuid
             accessLevel
@@ -87,6 +92,7 @@ def get_pending_entries(project_names: list[str]) -> list[dict]:
         PENDING_ENTRIES_QUERY,
         {
             'projectNames': project_names,
+            'configPathUnset': str(None),
             'meta': {SEQERA_STATUS_KEY: {'eq': CONFIG_PENDING}},
         },
     )
