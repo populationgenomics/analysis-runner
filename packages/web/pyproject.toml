@@ -6,7 +6,7 @@ requires-python = ">=3.10"
 dependencies = [
     "cachetools~=5.3",
     "cpg-utils~=5.1",
-    "cryptography~=44.0", # specified explicitly to avoid vuln: GHSA-79v4-65xg-pq4g
+    "cryptography>=44,<51", # specified explicitly to avoid vuln: GHSA-79v4-65xg-pq4g
     "flask~=3.1",
     "gunicorn~=23.0",
     "google-api-python-client==2.113.0",
