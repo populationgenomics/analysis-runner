@@ -15,6 +15,7 @@ from seqera_api import (
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
     SEQERA_STATUS_KEY,
+    UPDATED_TIMESTAMP_KEY,
     SeqeraApiClient,
 )
 
@@ -22,8 +23,7 @@ from metamist.graphql import gql, query
 
 CONFIG_PATH_PREFIX = os.environ['CONFIG_PATH_PREFIX']
 
-# Increase timeout for the first run
-JOB_DEADLINE_SECONDS = int(os.getenv('JOB_DEADLINE_SECONDS', '2400'))
+JOB_DEADLINE_SECONDS = int(os.getenv('JOB_DEADLINE_SECONDS', '240'))
 UNRESOLVED_AFTER = datetime.timedelta(hours=2)
 
 CONFIG_UNRESOLVED = 'CONFIG_UNRESOLVED'  # A custom status
@@ -100,9 +100,7 @@ def get_pending_entries(project_names: list[str]) -> list[dict]:
 
 def write_config(ar_guid: str, config_text: str) -> str:
     config_path = AnyPath(CONFIG_PATH_PREFIX) / f'{ar_guid}.config'
-    # The file could be written by a previous run whose Metamist update failed.
-    if not config_path.exists():
-        config_path.write_text(config_text)
+    config_path.write_text(config_text)
     return str(config_path)
 
 
@@ -118,8 +116,10 @@ def fetch_workflow(entry: dict, seqera: SeqeraApiClient) -> dict:
 
 
 def get_entry_age(entry: dict) -> datetime.timedelta:
-    created = datetime.datetime.fromisoformat(entry['timestamp'])
-    return datetime.datetime.now(datetime.timezone.utc) - created
+    # A resumed run reuses the entry, so its age starts from the resume.
+    timestamp = entry['meta'].get(UPDATED_TIMESTAMP_KEY) or entry['timestamp']
+    last_modified = datetime.datetime.fromisoformat(timestamp)
+    return datetime.datetime.now(datetime.timezone.utc) - last_modified
 
 
 def update_metamist_entry(
