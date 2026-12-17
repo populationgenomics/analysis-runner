@@ -22,8 +22,7 @@ from metamist.graphql import gql, query
 
 CONFIG_PATH_PREFIX = os.environ['CONFIG_PATH_PREFIX']
 
-# Increase timeout for the first run
-JOB_DEADLINE_SECONDS = int(os.getenv('JOB_DEADLINE_SECONDS', '2400'))
+JOB_DEADLINE_SECONDS = int(os.getenv('JOB_DEADLINE_SECONDS', '240'))
 UNRESOLVED_AFTER = datetime.timedelta(hours=2)
 
 CONFIG_UNRESOLVED = 'CONFIG_UNRESOLVED'  # A custom status
