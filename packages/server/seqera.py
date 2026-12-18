@@ -1,10 +1,14 @@
 import datetime
 import json
+import logging
+import os
 import re
 from typing import Any
 
 import requests
 from aiohttp import web
+from google.api_core.exceptions import GoogleAPIError
+from google.cloud import run_v2
 from metamist_util import (
     get_entries_by_ar_guid,
     get_metamist_project,
@@ -14,6 +18,7 @@ from metamist_util import (
 from seqera_api import (
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
+    SEQERA_ACTIVE_STATUSES,
     SEQERA_STATUS_KEY,
     SOURCE_LAUNCH_FIELDS,
     UPDATED_TIMESTAMP_KEY,
@@ -29,6 +34,7 @@ from util import (
     get_email_from_request,
     get_file_at_commit,
     get_server_config,
+    is_ar_guid,
 )
 
 from cpg_utils.config import AR_GUID_NAME
@@ -408,6 +414,75 @@ async def log_resume_to_metamist(
     await update_submission_in_metamist(ar_guid, updated_metadata)
 
 
+async def get_workflow_id_to_cancel(params: dict) -> tuple[str, str | None]:
+
+    run_id = (params.get('run_id') or '').strip()
+    if not run_id:
+        raise web.HTTPBadRequest(reason='AR GUID or workflow id required')
+
+    if not is_ar_guid(run_id.lower()):
+        return run_id, None
+
+    ar_guid = run_id.lower()
+    metamist_project = get_metamist_project(params['dataset'], params['access_level'])
+    entries = await get_entries_by_ar_guid(metamist_project, ar_guid)
+    workflow_id = (entries[0].get('meta') or {}).get('workflow_id') if entries else None
+    if not workflow_id:
+        raise web.HTTPNotFound(
+            reason=f'No Seqera workflow with AR GUID {ar_guid} in {metamist_project}'
+        )
+    return workflow_id, ar_guid
+
+
+def cancel_job_args(
+    ar_guid: str,
+    workflow_id: str,
+    params: dict,
+    email: str,
+    keep_compute: bool,
+) -> list[str]:
+    """The scheduled job's arguments to cancel this workflow (scheduled_job.py cancel)."""
+    cancel_params = {
+        'ar_guid': ar_guid,
+        'workflow_id': workflow_id,
+        'dataset': params['dataset'],
+        'access_level': params['access_level'],
+        'requested_by': email,
+        'keep_compute': keep_compute,
+    }
+    return ['cancel', json.dumps(cancel_params)]
+
+
+CANCEL_JOB_NAME = 'CANCEL_JOB_NAME'
+
+
+async def start_cancel_job(ar_guid: str, job_args: list[str]) -> None:
+
+    job_name = os.getenv(CANCEL_JOB_NAME)
+    if not job_name:
+        raise web.HTTPInternalServerError(
+            reason=f'Cancel not supported: {CANCEL_JOB_NAME} is not set on the server'
+        )
+
+    request = run_v2.RunJobRequest(
+        name=job_name,
+        overrides=run_v2.RunJobRequest.Overrides(
+            container_overrides=[
+                run_v2.RunJobRequest.Overrides.ContainerOverride(args=job_args)
+            ]
+        ),
+    )
+    try:
+        operation = await run_v2.JobsAsyncClient().run_job(request=request, timeout=20)
+    except GoogleAPIError:
+        logging.exception(f'Could not start the cancel job {job_name} with {job_args}')
+        raise web.HTTPInternalServerError(reason='Could not submit the cancel request')
+
+    logging.info(
+        f'Started cancel job execution {operation.metadata.name} for AR GUID {ar_guid}'
+    )
+
+
 URL_UNAVAILABLE = '[URL unavailable]'
 
 
@@ -528,4 +603,54 @@ def add_seqera_routes(routes: web.RouteTableDef):
 
         return web.Response(
             text=f'Workflow {workflow_id} relaunched{where}.\n{url or URL_UNAVAILABLE}\n'
+        )
+
+    @routes.post('/seqera/cancel')
+    async def seqera_cancel(request: web.Request) -> web.Response:
+        """Cancel a workflow, given its AR GUID or Seqera workflow id."""
+        email, params, _, _ = await read_seqera_request(request)
+
+        workflow_id, ar_guid = await get_workflow_id_to_cancel(params)
+        seqera = SeqeraApiClient(params['dataset'], params['access_level'])
+
+        if ar_guid is None:
+            # Given a workflow id, the AR GUID comes from the run's paramsText,
+            # so verify it against Metamist
+            _, ar_guid = get_source_launch(
+                seqera, {**params, 'workflow_id': workflow_id}
+            )
+            await check_ar_guid_matches_run(
+                ar_guid, workflow_id, params['dataset'], params['access_level']
+            )
+
+        keep_compute = bool(params.get('keep_compute', False))
+        if keep_compute:
+            # Without teardown there is nothing to do for a workflow that has stopped
+            status = seqera.describe_workflow(workflow_id).get('status')
+            if status not in SEQERA_ACTIVE_STATUSES:
+                return web.Response(
+                    text=(
+                        f'Workflow {workflow_id} is already {status}, so there is '
+                        'nothing to cancel. To delete any residual compute resources, run '
+                        '--cancel without --keep-compute.\n'
+                    )
+                )
+
+        job_args = cancel_job_args(
+            ar_guid,
+            workflow_id,
+            params,
+            email=email,
+            keep_compute=keep_compute,
+        )
+        await start_cancel_job(ar_guid, job_args)
+
+        deleting = (
+            '' if keep_compute else ', along with its associated GCP compute resources'
+        )
+        return web.Response(
+            text=(
+                f'Cancel requested for workflow {workflow_id} (AR GUID {ar_guid}).\n'
+                f'It will be cancelled in Seqera within a few minutes{deleting}.'
+            )
         )

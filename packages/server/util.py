@@ -5,6 +5,7 @@ Utility methods for analysis-runner server
 import json
 import os
 import random
+import re
 import urllib.parse
 import uuid
 from typing import Any, Self
@@ -48,6 +49,16 @@ def generate_ar_guid() -> str:
         # but that's not a problem for our purposes
         guid = random.choice('abcdef') + guid[1:]  # noqa: S311
     return guid.lower()
+
+
+# An AR GUID is a 36-character lowercase UUID (generate_ar_guid)
+AR_GUID_PATTERN = re.compile(
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+)
+
+
+def is_ar_guid(run_id: str) -> bool:
+    return AR_GUID_PATTERN.fullmatch(run_id) is not None
 
 
 # cache the result for 60 seconds, so we can call this function multiple times

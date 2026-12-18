@@ -20,7 +20,7 @@ RUN uv pip install --system --no-cache -r pyproject.toml
 
 COPY main.py ar.py config.py cromwell.py metamist_util.py seqera.py seqera_api.py util.py ./
 # Run by the AR Scheduled Cloud Run Job, which overrides the CMD
-COPY scheduled_job.py ./
+COPY scheduled_job.py cancel.py ./
 
 # Prepare the Hail deploy config to point to the CPG domain.
 COPY deploy-config.json /deploy-config/deploy-config.json

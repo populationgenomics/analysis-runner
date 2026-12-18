@@ -4,16 +4,19 @@ belonging to Seqera workflows. The resolved configurations are uploaded to the c
 and the corresponding Analysis Runner entry in Metamist is also updated.
 """
 
+import argparse
 import datetime
 import logging
 import os
 import time
 
+from cancel import cancel_workflow, parse_cancel_params
 from cloudpathlib import AnyPath
-from metamist_util import get_dataset
+from metamist_util import UPDATE_SUBMISSION_MUTATION, get_dataset
 from seqera_api import (
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
+    SEQERA_FINISHED_STATUSES,
     SEQERA_STATUS_KEY,
     UPDATED_TIMESTAMP_KEY,
     SeqeraApiClient,
@@ -22,13 +25,11 @@ from seqera_api import (
 from metamist.graphql import gql, query
 
 CONFIG_PATH_PREFIX = os.environ['CONFIG_PATH_PREFIX']
-
 JOB_DEADLINE_SECONDS = int(os.getenv('JOB_DEADLINE_SECONDS', '240'))
-UNRESOLVED_AFTER = datetime.timedelta(hours=2)
 
+UNRESOLVED_AFTER = datetime.timedelta(hours=2)
 CONFIG_UNRESOLVED = 'CONFIG_UNRESOLVED'  # A custom status
-# https://docs.seqera.io/platform-cloud/monitoring/overview
-SEQERA_FINISHED_STATUSES = ('SUCCEEDED', 'FAILED', 'CANCELLED')
+
 
 MY_PROJECTS_QUERY = gql(
     """
@@ -58,22 +59,6 @@ PENDING_ENTRIES_QUERY = gql(
             timestamp
             project {
                 name
-            }
-        }
-    }
-    """
-)
-
-UPDATE_ENTRY_MUTATION = gql(
-    """
-    mutation UpdateAnalysisRunnerEntry(
-        $arGuid: String!, $update: AnalysisRunnerUpdateInput!
-    ) {
-        analysisRunner {
-            updateAnalysisRunnerLog(arGuid: $arGuid, arUpdateInput: $update) {
-                arGuid
-                configPath
-                batchUrl
             }
         }
     }
@@ -139,7 +124,7 @@ def update_metamist_entry(
     if not update:
         return
 
-    query(UPDATE_ENTRY_MUTATION, {'arGuid': ar_guid, 'update': update})
+    query(UPDATE_SUBMISSION_MUTATION, {'arGuid': ar_guid, 'update': update})
     if reason is not None:
         # This error format is used for alerting
         logging.error(
@@ -202,8 +187,9 @@ def resolve_entry(entry: dict, clients: dict[tuple, SeqeraApiClient]) -> bool:
     return False
 
 
-def main() -> None:
-    logging.info('Starting Analysis Runner Scheduled Job')
+def resolve_configs() -> None:
+    """Resolve the configs of pending Seqera entries, until the job deadline."""
+    logging.info('Analysis Runner Scheduled Job: resolving Seqera run configs')
 
     project_names = get_project_names()
     if not project_names:
@@ -211,8 +197,8 @@ def main() -> None:
             'No Metamist project accessible for the Analysis Runner Scheduled Job'
         )
 
-    pending_entries = get_pending_entries(project_names)
     job_timeout_timestamp = time.monotonic() + JOB_DEADLINE_SECONDS
+    pending_entries = get_pending_entries(project_names)
     seqera_clients: dict[tuple, SeqeraApiClient] = {}
 
     resolved = 0
@@ -236,6 +222,28 @@ def main() -> None:
     logging.info(
         f'Resolved {resolved} analysis runner entries out of {len(pending_entries)}.'
     )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    tasks = parser.add_subparsers(dest='task')
+
+    cancel = tasks.add_parser(
+        'cancel', help='Cancel a Seqera workflow and delete its compute resources'
+    )
+    cancel.add_argument('params', help='The cancel parameters, as a JSON object')
+
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    match args.task:
+        case 'cancel':
+            cancel_workflow(parse_cancel_params(args.params))
+        case _:
+            # default execution
+            resolve_configs()
 
 
 if __name__ == '__main__':

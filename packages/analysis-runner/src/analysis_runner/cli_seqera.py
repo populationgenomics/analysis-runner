@@ -48,7 +48,7 @@ def add_seqera_args(
         '--repo',
         required=False,
         help='The name of the repository where the pipeline to run resides. '
-        'Required unless --resume or --relaunch is given.',
+        'Required unless --resume, --relaunch or --cancel is given.',
     )
 
     parser.add_argument(
@@ -118,6 +118,24 @@ def add_seqera_args(
             'Relaunch an earlier run from scratch, given its Seqera workflow id. The new run '
             'gets a new AR GUID and work directory and reuses no cached tasks. '
             'Only --params-file and --config can be changed.'
+        ),
+    )
+    resume_relaunch_group.add_argument(
+        '--cancel',
+        metavar='AR_GUID_OR_WORKFLOW_ID',
+        required=False,
+        help=(
+            'Cancel a running workflow, given its AR GUID or Seqera workflow id, and '
+            'delete its compute resources (Google Batch jobs and Dataproc clusters '
+            'labelled with its ar-guid). Add --keep-compute to leave GCP compute resources .'
+        ),
+    )
+    parser.add_argument(
+        '--keep-compute',
+        action='store_true',
+        help=(
+            "With --cancel: leave the workflow's compute resources running instead "
+            'of deleting them.'
         ),
     )
 
@@ -212,6 +230,8 @@ def run_seqera(
     syntax_parser: str | None = None,
     resume: str | None = None,
     relaunch: str | None = None,
+    cancel: str | None = None,
+    keep_compute: bool = False,
     use_test_server: bool = False,
     server_url: str | None = None,
 ) -> None:
@@ -242,8 +262,36 @@ def run_seqera(
         )
         return
 
+    if cancel:
+        if any(
+            [
+                repository,
+                revision,
+                commit_id,
+                main_script,
+                syntax_parser,
+                params_file,
+                config,
+            ]
+        ):
+            raise SystemExit('With --cancel, only --keep-compute can be provided.')
+        cancel_run(
+            dataset=dataset,
+            access_level=access_level,
+            run_id=cancel,
+            keep_compute=keep_compute,
+            use_test_server=use_test_server,
+            server_url=server_url,
+        )
+        return
+
+    if keep_compute:
+        raise SystemExit('--keep-compute can only be used with --cancel')
+
     if not repository:
-        raise SystemExit('--repository is required unless --resume or --relaunch')
+        raise SystemExit(
+            '--repository is required unless --resume, --relaunch or --cancel'
+        )
 
     # Default to "main" if no revision specified and no exact commit is pinned
     if not revision and not commit_id:
@@ -323,3 +371,48 @@ def run_from_source_run(
     logger.info(f'Requesting {action} of Seqera workflow {workflow_id} for "{dataset}"')
 
     _post_to_server(f'seqera/{action}', server_args, server_url, use_test_server)
+
+
+CANCEL_AR_GUID_NOTE = (
+    'If an AR GUID is given and it has more than one workflow (e.g. resumed runs), '
+    'the most recently submitted run will be cancelled. Provide the workflow id to '
+    'cancel a specific run.'
+)
+CANCEL_WARNING = (
+    'Cancelling stops the workflow and deletes its GCP compute resources: the Google '
+    'Batch jobs and Dataproc clusters labelled with its AR GUID. '
+    'Any running tasks will be terminated, and their progress may be lost. '
+    f'{CANCEL_AR_GUID_NOTE} Continue?'
+)
+CANCEL_KEEP_COMPUTE_WARNING = (
+    'Cancelling stops the workflow. With --keep-compute, GCP compute resources will '
+    f'continue running until completion. {CANCEL_AR_GUID_NOTE} Continue?'
+)
+
+
+def cancel_run(
+    dataset: str,
+    access_level: str,
+    run_id: str,
+    keep_compute: bool = False,
+    use_test_server: bool = False,
+    server_url: str | None = None,
+) -> None:
+    """Cancel a Seqera workflow"""
+
+    if not confirm_choice(
+        CANCEL_KEEP_COMPUTE_WARNING if keep_compute else CANCEL_WARNING
+    ):
+        raise SystemExit
+
+    server_args: dict[str, Any] = {
+        'dataset': dataset,
+        'access_level': access_level,
+        'run_id': run_id,
+        'keep_compute': keep_compute,
+    }
+
+    action = 'cancel' if keep_compute else 'cancel and delete compute resources'
+    logger.info(f'Requesting {action} of Seqera workflow {run_id} for "{dataset}"')
+
+    _post_to_server('seqera/cancel', server_args, server_url, use_test_server)

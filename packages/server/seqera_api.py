@@ -46,6 +46,16 @@ SOURCE_LAUNCH_FIELDS = (
     'overrideNextflowFusionVersion',
 )
 
+# https://docs.seqera.io/platform-cloud/monitoring/overview
+# UNKNOWN is treated as active
+SEQERA_ACTIVE_STATUSES = ('SUBMITTED', 'RUNNING', 'UNKNOWN')
+SEQERA_FINISHED_STATUSES = ('SUCCEEDED', 'FAILED', 'CANCELLED')
+
+# Metamist entry meta key: each cancelled workflow id -> its cancel status and details
+CANCELLATIONS_KEY = 'cancellations'
+CANCEL_DONE = 'DONE'
+CANCEL_FAILED = 'FAILED'
+
 SEQERA_KEYS = {
     'commit_id': 'commitId',
     'config_text': 'configText',
@@ -101,20 +111,29 @@ class SeqeraApiClient:
         response.raise_for_status()
         return response.json()
 
-    def post(self, endpoint: str, body: dict, params: dict | None = None) -> dict:
+    def post(
+        self,
+        endpoint: str,
+        body: dict,
+        params: dict | None = None,
+        timeout: int = 60,
+    ) -> dict:
         headers = {
             'Authorization': f'Bearer {self.token}',
             'Content-Type': 'application/json',
         }
         url = f'{self.api_url}/{endpoint}'
         response = requests.post(
-            url, headers=headers, params=params, json=body, timeout=60
+            url, headers=headers, params=params, json=body, timeout=timeout
         )
 
         if not response.ok and response.text:
             reason = f'{response.status_code} {response.reason}: {response.text}'
             raise web.HTTPBadRequest(reason=reason)
         response.raise_for_status()
+        if not response.content:
+            # e.g. 204 No Content from workflow cancel
+            return {}
         return response.json()
 
     @property
@@ -198,3 +217,11 @@ class SeqeraApiClient:
             'workflow/launch', {'launch': launch}, self.workspace_param
         )
         return response['workflowId']
+
+    def cancel_workflow(self, workflow_id: str, force: bool = False) -> None:
+        # https://docs.seqera.io/platform-api/cancel-workflow
+        # force: Cancel on the Platform side even if it cannot be cancelled on the CE provider side.
+        params = dict(self.workspace_param)
+        if force:
+            params['force'] = 'true'
+        self.post(f'workflow/{workflow_id}/cancel', {}, params, timeout=300)
