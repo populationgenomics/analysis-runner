@@ -51,8 +51,6 @@ SOURCE_LAUNCH_FIELDS = (
 SEQERA_ACTIVE_STATUSES = ('SUBMITTED', 'RUNNING', 'UNKNOWN')
 SEQERA_FINISHED_STATUSES = ('SUCCEEDED', 'FAILED', 'CANCELLED')
 
-# Metamist entry meta key: each cancelled workflow id -> its cancel status and details
-CANCELLATIONS_KEY = 'cancellations'
 CANCEL_DONE = 'DONE'
 CANCEL_FAILED = 'FAILED'
 

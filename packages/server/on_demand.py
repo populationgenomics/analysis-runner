@@ -1,3 +1,4 @@
+import argparse
 import json
 import logging
 import time
@@ -7,18 +8,15 @@ import requests
 from aiohttp import web
 from google.api_core.exceptions import NotFound
 from google.cloud import batch_v1, dataproc_v1
-from metamist_util import UPDATE_SUBMISSION_MUTATION
 from seqera_api import (
     CANCEL_DONE,
     CANCEL_FAILED,
-    CANCELLATIONS_KEY,
     SEQERA_ACTIVE_STATUSES,
     SEQERA_FINISHED_STATUSES,
     SeqeraApiClient,
 )
 
 from cpg_utils.config import AR_GUID_NAME
-from metamist.graphql import query
 
 # If the cancel request fails or times out, how often to check whether the workflow
 # stopped anyway, and how long to wait between checks
@@ -56,13 +54,18 @@ def dataproc_client(region: str) -> dataproc_v1.ClusterControllerClient:
     )
 
 
+# Seqera names the Nextflow head job nf-launcher-<workflow id in lowercase>-<suffix>.
+# It has no ar-guid label.
+HEAD_JOB_PREFIX = 'nf-launcher-'
+
+
 def delete_batch_jobs(
     project: str,
     region: str,
-    ar_guid: str,
+    list_filter: str,
     client: batch_v1.BatchServiceClient | None = None,
 ) -> list[str]:
-    """Delete the active Batch jobs labelled with this AR GUID."""
+    """Delete the active Batch jobs that match the list filter."""
 
     client = client or batch_v1.BatchServiceClient()
 
@@ -71,7 +74,7 @@ def delete_batch_jobs(
             job.name
             for job in client.list_jobs(
                 parent=f'projects/{project}/locations/{region}',
-                filter=f'labels.{AR_GUID_NAME}="{ar_guid}"',
+                filter=list_filter,
             )
             if job.status.state not in BATCH_INACTIVE_STATES
         ]
@@ -85,12 +88,23 @@ def delete_batch_jobs(
             client.delete_job(name=name)
         except NotFound:
             continue
-        logging.info(f'Requested delete of Batch job {name} ({ar_guid})')
+        logging.info(f'Requested delete of Batch job {name}')
         submitted_for_deletion.append(name)
 
     if submitted_for_deletion:
         check_deletion_started('Batch jobs', list_active)
     return submitted_for_deletion
+
+
+def delete_head_job(
+    project: str,
+    region: str,
+    workflow_id: str,
+    client: batch_v1.BatchServiceClient | None = None,
+) -> list[str]:
+    """Delete the workflow's head job if it is still active."""
+    name_prefix = f'{HEAD_JOB_PREFIX}{workflow_id.lower()}-'
+    return delete_batch_jobs(project, region, f'name:"{name_prefix}"', client)
 
 
 def delete_dataproc_clusters(
@@ -126,15 +140,6 @@ def delete_dataproc_clusters(
     if submitted_for_deletion:
         check_deletion_started('Dataproc clusters', list_active)
     return submitted_for_deletion
-
-
-def update_metamist_entry_on_cancel(
-    ar_guid: str, workflow_id: str, details: dict
-) -> None:
-    # There can be more than one workflow under an AR-GUID,
-    # therefore store details per workflow
-    meta = {CANCELLATIONS_KEY: {workflow_id: details}}
-    query(UPDATE_SUBMISSION_MUTATION, {'arGuid': ar_guid, 'update': {'meta': meta}})
 
 
 def request_cancel(seqera: SeqeraApiClient, workflow_id: str, force: bool) -> None:
@@ -197,11 +202,13 @@ def cancel_workflow(params: dict) -> None:
     }
     try:
         status = seqera.describe_workflow(params['workflow_id']).get('status')
+        details['workflow_status'] = status
         if status in SEQERA_ACTIVE_STATUSES:
             request_cancel(
                 seqera, params['workflow_id'], force=not params['keep_compute']
             )
 
+        # Start deleting compute resources
         if not params['keep_compute']:
             compute_env = seqera.compute_environment(
                 seqera.dataset_config['compute_env_id']
@@ -210,22 +217,47 @@ def cancel_workflow(params: dict) -> None:
             project = compute_env['config']['projectId']
             region = compute_env['config']['location']
 
-            delete_batch_jobs(project, region, params['ar_guid'])
-            delete_dataproc_clusters(project, region, params['ar_guid'])
+            # Head job first: while it runs, Nextflow can resubmit deleted tasks
+            details['head_job'] = delete_head_job(
+                project, region, params['workflow_id']
+            )
+            details['batch_jobs'] = delete_batch_jobs(
+                project, region, f'labels.{AR_GUID_NAME}="{params["ar_guid"]}"'
+            )
+            details['dataproc_jobs'] = delete_dataproc_clusters(project, region, params['ar_guid'])
 
     except Exception as e:
         logging.error(f'{CANCEL_FAILED_LOG_TEXT} {params["ar_guid"]}: {e!r}')
-        details['status'] = CANCEL_FAILED
-        update_metamist_entry_on_cancel(
-            params['ar_guid'], params['workflow_id'], details
-        )
+        details['cancel_status'] = CANCEL_FAILED
         raise
 
-    details['status'] = CANCEL_DONE
-    update_metamist_entry_on_cancel(params['ar_guid'], params['workflow_id'], details)
+    details['cancel_status'] = CANCEL_DONE
 
-    compute_status = 'retained' if params['keep_compute'] else 'deleted'
     logging.info(
-        f'Cancelled workflow {params["workflow_id"]} (AR GUID: {params["ar_guid"]}). '
-        f'GCP compute resources: {compute_status}.'
+        f'Cancelled workflow {params["workflow_id"]} (AR GUID: {params["ar_guid"]}): '
+        f'{json.dumps(details, default=str)}'
     )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    tasks = parser.add_subparsers(dest='task', required=True)
+
+    cancel = tasks.add_parser(
+        'cancel', help='Cancel a Seqera workflow and delete its compute resources'
+    )
+    cancel.add_argument('params', help='The cancel parameters, as a JSON object')
+
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    match args.task:
+        case 'cancel':
+            cancel_workflow(parse_cancel_params(args.params))
+
+
+if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO)
+    main()

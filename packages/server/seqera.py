@@ -441,7 +441,7 @@ def cancel_job_args(
     email: str,
     keep_compute: bool,
 ) -> list[str]:
-    """The scheduled job's arguments to cancel this workflow (scheduled_job.py cancel)."""
+    """The on-demand job's arguments to cancel this workflow (on_demand.py cancel)."""
     cancel_params = {
         'ar_guid': ar_guid,
         'workflow_id': workflow_id,
