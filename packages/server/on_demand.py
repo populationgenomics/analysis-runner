@@ -224,7 +224,9 @@ def cancel_workflow(params: dict) -> None:
             details['batch_jobs'] = delete_batch_jobs(
                 project, region, f'labels.{AR_GUID_NAME}="{params["ar_guid"]}"'
             )
-            details['dataproc_jobs'] = delete_dataproc_clusters(project, region, params['ar_guid'])
+            details['dataproc_jobs'] = delete_dataproc_clusters(
+                project, region, params['ar_guid']
+            )
 
     except Exception as e:
         logging.error(f'{CANCEL_FAILED_LOG_TEXT} {params["ar_guid"]}: {e!r}')

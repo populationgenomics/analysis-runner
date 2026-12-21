@@ -474,9 +474,11 @@ async def start_cancel_job(ar_guid: str, job_args: list[str]) -> None:
     )
     try:
         operation = await run_v2.JobsAsyncClient().run_job(request=request, timeout=20)
-    except GoogleAPIError:
+    except GoogleAPIError as e:
         logging.exception(f'Could not start the cancel job {job_name} with {job_args}')
-        raise web.HTTPInternalServerError(reason='Could not submit the cancel request')
+        raise web.HTTPInternalServerError(
+            reason='Could not submit the cancel request'
+        ) from e
 
     logging.info(
         f'Started cancel job execution {operation.metadata.name} for AR GUID {ar_guid}'
