@@ -98,8 +98,8 @@ def add_seqera_args(
         ),
     )
 
-    resume_relaunch_group = parser.add_mutually_exclusive_group()
-    resume_relaunch_group.add_argument(
+    action_group = parser.add_mutually_exclusive_group()
+    action_group.add_argument(
         '--resume',
         metavar='WORKFLOW_ID',
         required=False,
@@ -110,7 +110,7 @@ def add_seqera_args(
             'The associated Metamist metadata will be overwritten.'
         ),
     )
-    resume_relaunch_group.add_argument(
+    action_group.add_argument(
         '--relaunch',
         metavar='WORKFLOW_ID',
         required=False,
@@ -120,22 +120,21 @@ def add_seqera_args(
             'Only --params-file and --config can be changed.'
         ),
     )
-    resume_relaunch_group.add_argument(
+    action_group.add_argument(
         '--cancel',
         metavar='AR_GUID_OR_WORKFLOW_ID',
         required=False,
         help=(
             'Cancel a running workflow, given its AR GUID or Seqera workflow id, and '
             'delete its compute resources (Google Batch jobs and Dataproc clusters '
-            'labelled with its ar-guid). Add --keep-compute to leave GCP compute resources .'
+            'labelled with its ar-guid). Add --keep-compute to leave the GCP compute resources.'
         ),
     )
     parser.add_argument(
         '--keep-compute',
         action='store_true',
         help=(
-            "With --cancel: leave the workflow's compute resources running instead "
-            'of deleting them.'
+            'With --cancel: cancel the workflow but leave its compute resources running.'
         ),
     )
 
