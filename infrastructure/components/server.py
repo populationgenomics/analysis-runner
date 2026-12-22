@@ -13,6 +13,8 @@ from infra_util import (
     member_resource_name,
 )
 
+from components.on_demand_job import ON_DEMAND_JOB_RESOURCE_NAME
+
 gcp_config = pulumi.Config('gcp')
 PROJECT = gcp_config.require('project')
 REGION = gcp_config.require('region')
@@ -236,6 +238,11 @@ def _create_cloud_run_server(
                         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                             name='ANALYSIS_RUNNER_PROJECT_ID',
                             value=PROJECT,
+                        ),
+                        # The job that runs cancel requests
+                        gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
+                            name='ON_DEMAND_JOB',
+                            value=ON_DEMAND_JOB_RESOURCE_NAME,
                         ),
                         *(
                             gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(

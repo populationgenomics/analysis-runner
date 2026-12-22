@@ -453,15 +453,15 @@ def cancel_job_args(
     return ['cancel', json.dumps(cancel_params)]
 
 
-CANCEL_JOB_NAME = 'CANCEL_JOB_NAME'
+ON_DEMAND_JOB = 'ON_DEMAND_JOB'
 
 
 async def start_cancel_job(ar_guid: str, job_args: list[str]) -> None:
 
-    job_name = os.getenv(CANCEL_JOB_NAME)
+    job_name = os.getenv(ON_DEMAND_JOB)
     if not job_name:
         raise web.HTTPInternalServerError(
-            reason=f'Cancel not supported: {CANCEL_JOB_NAME} is not set on the server'
+            reason=f'Cancel not supported: {ON_DEMAND_JOB} is not set on the server'
         )
 
     request = run_v2.RunJobRequest(
@@ -476,13 +476,15 @@ async def start_cancel_job(ar_guid: str, job_args: list[str]) -> None:
         operation = await run_v2.JobsAsyncClient().run_job(request=request, timeout=20)
     except GoogleAPIError:
         # The error and traceback are logged here, not chained to the response
-        logging.exception(f'Could not start the cancel job {job_name} with {job_args}')
+        logging.exception(
+            f'Could not start the on-demand job {job_name} with {job_args}'
+        )
         raise web.HTTPInternalServerError(
             reason='Could not submit the cancel request'
         ) from None
 
     logging.info(
-        f'Started cancel job execution {operation.metadata.name} for AR GUID {ar_guid}'
+        f'Started on-demand job execution {operation.metadata.name} for AR GUID {ar_guid}'
     )
 
 

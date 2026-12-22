@@ -4,6 +4,7 @@ Analysis-runner infrastructure.
 
 import pulumi
 from components.common import create_common_resources
+from components.on_demand_job import create_on_demand_job_resources
 from components.scheduled_job import create_scheduled_job_resources
 from components.server import (
     SERVER_CONFIG_SECRET,
@@ -28,6 +29,12 @@ create_web_resources(
 create_scheduled_job_resources(
     images_repo=common['images_repo'],
     cpg_config_bucket=server['cpg_config_bucket'],
+    server_secrets={name: server[name] for name in SERVER_SECRETS},
+)
+
+create_on_demand_job_resources(
+    images_repo=common['images_repo'],
+    server_sa=server['server_sa'],
     server_secrets={name: server[name] for name in SERVER_SECRETS},
 )
 
