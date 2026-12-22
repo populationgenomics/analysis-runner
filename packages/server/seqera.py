@@ -16,9 +16,10 @@ from metamist_util import (
     update_submission_in_metamist,
 )
 from seqera_api import (
+    ACTIVE_RUN_STATUSES,
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
-    SEQERA_ACTIVE_STATUSES,
+    RESUMABLE_RUN_STATUSES,
     SEQERA_STATUS_KEY,
     SOURCE_LAUNCH_FIELDS,
     UPDATED_TIMESTAMP_KEY,
@@ -153,10 +154,6 @@ def workflow_location(
         return where, seqera.workflow_url(workflow_id)
     except (requests.HTTPError, KeyError):
         return '', None
-
-
-RESUMABLE_RUN_STATUSES = ('FAILED', 'CANCELLED')
-ACTIVE_RUN_STATUSES = ('SUBMITTED', 'RUNNING')
 
 
 def get_source_ar_guid(source_launch: dict) -> str:
@@ -414,24 +411,18 @@ async def log_resume_to_metamist(
     await update_submission_in_metamist(ar_guid, updated_metadata)
 
 
-async def get_workflow_id_to_cancel(params: dict) -> tuple[str, str | None]:
-
-    run_id = (params.get('run_id') or '').strip()
-    if not run_id:
-        raise web.HTTPBadRequest(reason='AR GUID or workflow id required')
-
-    if not is_ar_guid(run_id.lower()):
-        return run_id, None
-
-    ar_guid = run_id.lower()
-    metamist_project = get_metamist_project(params['dataset'], params['access_level'])
+async def get_workflow_id_by_ar_guid(
+    ar_guid: str, dataset: str, access_level: str
+) -> str:
+    """The most recent Seqera workflow submitted under this AR GUID, from Metamist."""
+    metamist_project = get_metamist_project(dataset, access_level)
     entries = await get_entries_by_ar_guid(metamist_project, ar_guid)
     workflow_id = (entries[0].get('meta') or {}).get('workflow_id') if entries else None
     if not workflow_id:
         raise web.HTTPNotFound(
             reason=f'No Seqera workflow with AR GUID {ar_guid} in {metamist_project}'
         )
-    return workflow_id, ar_guid
+    return workflow_id
 
 
 def cancel_job_args(
@@ -614,25 +605,41 @@ def add_seqera_routes(routes: web.RouteTableDef):
     async def seqera_cancel(request: web.Request) -> web.Response:
         """Cancel a workflow, given its AR GUID or Seqera workflow id."""
         email, params, _, _ = await read_seqera_request(request)
+        run_id = (params.get('run_id') or '').strip()
 
-        workflow_id, ar_guid = await get_workflow_id_to_cancel(params)
-        seqera = SeqeraApiClient(params['dataset'], params['access_level'])
+        if not run_id:
+            raise web.HTTPBadRequest(reason='AR GUID or workflow id required')
 
-        if ar_guid is None:
-            # Given a workflow id, the AR GUID comes from the run's paramsText,
-            # so verify it against Metamist
+        dataset = params['dataset']
+        access_level = params['access_level']
+        seqera = SeqeraApiClient(dataset, access_level)
+
+        if is_ar_guid(run_id.lower()):
+            ar_guid = run_id.lower()
+            workflow_id = await get_workflow_id_by_ar_guid(
+                ar_guid, dataset, access_level
+            )
+            # revalidation workflow -> ar_guid
+            _, launch_ar_guid = get_source_launch(
+                seqera, {**params, 'workflow_id': workflow_id}
+            )
+            if launch_ar_guid != ar_guid:
+                raise web.HTTPBadRequest(
+                    reason=f'Retrieved workflow {workflow_id} was not launched with '
+                    f'AR GUID {ar_guid}'
+                )
+        else:
+            workflow_id = run_id
             _, ar_guid = get_source_launch(
                 seqera, {**params, 'workflow_id': workflow_id}
             )
-            await check_ar_guid_matches_run(
-                ar_guid, workflow_id, params['dataset'], params['access_level']
-            )
+            await check_ar_guid_matches_run(ar_guid, workflow_id, dataset, access_level)
 
         keep_compute = bool(params.get('keep_compute', False))
         if keep_compute:
             # Without teardown there is nothing to do for a workflow that has stopped
             status = seqera.describe_workflow(workflow_id).get('status')
-            if status not in SEQERA_ACTIVE_STATUSES:
+            if status not in ACTIVE_RUN_STATUSES:
                 return web.Response(
                     text=(
                         f'Workflow {workflow_id} is already {status}, so there is '

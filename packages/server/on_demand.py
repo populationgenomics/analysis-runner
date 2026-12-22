@@ -18,10 +18,10 @@ from google.api_core.exceptions import FailedPrecondition, NotFound
 from google.cloud import batch_v1, dataproc_v1
 from seqera import check_ar_guid_matches_run
 from seqera_api import (
+    ACTIVE_RUN_STATUSES,
     CANCEL_DONE,
     CANCEL_FAILED,
-    SEQERA_ACTIVE_STATUSES,
-    SEQERA_FINISHED_STATUSES,
+    FINISHED_STATUSES,
     SeqeraApiClient,
 )
 
@@ -46,6 +46,9 @@ DELETE_CHECK_INTERVAL_SECONDS = 60
 
 CANCEL_FAILED_LOG_TEXT = 'Analysis Runner On-Demand Job: cancel failed for'
 HEAD_JOB_PREFIX = 'nf-launcher-'
+
+# Add UNKNOWN status as an active
+CANCEL_STATUSES = (*ACTIVE_RUN_STATUSES, 'UNKNOWN')
 
 CANCEL_PARAM_TYPES = {
     'ar_guid': str,
@@ -179,7 +182,7 @@ def request_cancel(seqera: SeqeraApiClient, workflow_id: str, force: bool) -> No
     # Wait, then check whether the workflow stopped anyway
     for _ in range(STATUS_CHECK_ATTEMPTS):
         status = seqera.describe_workflow(workflow_id).get('status')
-        if status in SEQERA_FINISHED_STATUSES:
+        if status in FINISHED_STATUSES:
             logging.warning(
                 f'Cancel request for {workflow_id} failed ({error!r}), '
                 f'but the workflow is {status}'
@@ -235,7 +238,7 @@ def cancel_workflow(params: dict) -> None:
 
         status = seqera.describe_workflow(workflow_id).get('status')
         details['workflow_status'] = status
-        if status in SEQERA_ACTIVE_STATUSES:
+        if status in CANCEL_STATUSES:
             request_cancel(seqera, workflow_id, force=not params['keep_compute'])
 
         # Start deleting compute resources
