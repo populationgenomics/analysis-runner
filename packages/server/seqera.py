@@ -468,7 +468,7 @@ async def start_cancel_job(ar_guid: str, job_args: list[str]) -> None:
     except GoogleAPIError:
         # The error and traceback are logged here, not chained to the response
         logging.exception(
-            f'Could not start the on-demand job {job_name} with {job_args}'
+            f'Could not start the on-demand job {job_name} for AR GUID {ar_guid}'
         )
         raise web.HTTPInternalServerError(
             reason='Could not submit the cancel request'

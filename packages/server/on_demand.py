@@ -184,7 +184,7 @@ def request_cancel(seqera: SeqeraApiClient, workflow_id: str, force: bool) -> No
         status = seqera.describe_workflow(workflow_id).get('status')
         if status in FINISHED_STATUSES:
             logging.warning(
-                f'Cancel request for {workflow_id} failed ({error!r}), '
+                f'Cancel request for {workflow_id} failed ({error}), '
                 f'but the workflow is {status}'
             )
             return
@@ -270,7 +270,7 @@ def cancel_workflow(params: dict) -> None:
             wait_for_deletions(batch_jobs, dataproc_clusters)
 
     except Exception as e:
-        logging.error(f'{CANCEL_FAILED_LOG_TEXT} {ar_guid}: {e!r}')
+        logging.error(f'{CANCEL_FAILED_LOG_TEXT} {ar_guid}: {e}')
         details['cancel_status'] = CANCEL_FAILED
         raise
 
