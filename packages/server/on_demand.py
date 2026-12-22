@@ -1,13 +1,20 @@
+"""
+Analysis Runner on-demand Cloud Run Job. The server starts one execution per request,
+passing the task and its parameters as arguments.
+Currently, cancels Seqera workflows and deletes their compute resources.
+"""
+
 import argparse
 import asyncio
 import json
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import requests
 from aiohttp import web
-from google.api_core.exceptions import NotFound
+from google.api_core.exceptions import FailedPrecondition, NotFound
 from google.cloud import batch_v1, dataproc_v1
 from seqera import check_ar_guid_matches_run
 from seqera_api import (
@@ -50,14 +57,37 @@ CANCEL_PARAM_TYPES = {
 }
 
 
-def check_deletion_started(kind: str, list_active: Callable[[], list[str]]) -> None:
-    """Raise if any resource is still active, i.e. not deleted or being deleted."""
+@dataclass
+class DeletionRequest:
+    requested: list[str]
+    list_active: Callable[[], list[str]]
+
+
+def wait_for_deletions(
+    batch_jobs: DeletionRequest, dataproc_clusters: DeletionRequest | None = None
+) -> None:
+    """
+    Wait until none of the resources is still active (deleted or being deleted).
+    """
+
+    active_batch_jobs = batch_jobs.requested
+    active_dataproc_clusters = dataproc_clusters.requested if dataproc_clusters else []
+
     for _ in range(DELETE_CHECK_ATTEMPTS):
-        time.sleep(DELETE_CHECK_INTERVAL_SECONDS)
-        active = list_active()
-        if not active:
+        if not active_batch_jobs and not active_dataproc_clusters:
             return
-    raise RuntimeError(f'{kind} still active after requesting their deletion: {active}')
+        time.sleep(DELETE_CHECK_INTERVAL_SECONDS)
+
+        if active_batch_jobs:
+            active_batch_jobs = batch_jobs.list_active()
+        if active_dataproc_clusters and dataproc_clusters:
+            active_dataproc_clusters = dataproc_clusters.list_active()
+
+    if active_batch_jobs or active_dataproc_clusters:
+        raise RuntimeError(
+            'Compute resources still active after requesting their deletion: '
+            f'Batch jobs {active_batch_jobs}, Dataproc clusters {active_dataproc_clusters}'
+        )
 
 
 def dataproc_client(region: str) -> dataproc_v1.ClusterControllerClient:
@@ -72,8 +102,8 @@ def delete_batch_jobs(
     region: str,
     list_filter: str,
     client: batch_v1.BatchServiceClient | None = None,
-) -> list[str]:
-    """Delete the active Batch jobs that match the list filter."""
+) -> DeletionRequest:
+    """Delete active Batch jobs that match the list filter."""
 
     client = client or batch_v1.BatchServiceClient()
 
@@ -96,12 +126,10 @@ def delete_batch_jobs(
             client.delete_job(name=name)
         except NotFound:
             continue
-        logging.info(f'Batch job deletion requested: {name}')
         submitted_for_deletion.append(name)
 
-    if submitted_for_deletion:
-        check_deletion_started('Batch jobs', list_active)
-    return submitted_for_deletion
+    logging.info(f'Batch jobs submitted for deletion: {submitted_for_deletion}')
+    return DeletionRequest(submitted_for_deletion, list_active)
 
 
 def delete_dataproc_clusters(
@@ -109,8 +137,8 @@ def delete_dataproc_clusters(
     region: str,
     ar_guid: str,
     client: dataproc_v1.ClusterControllerClient | None = None,
-) -> list[str]:
-    """Delete the Dataproc clusters labelled with this AR GUID."""
+) -> DeletionRequest:
+    """Request deletion of the Dataproc clusters labelled with this AR GUID."""
 
     client = client or dataproc_client(region)
 
@@ -129,14 +157,13 @@ def delete_dataproc_clusters(
     for name in list_active():
         try:
             client.delete_cluster(project_id=project, region=region, cluster_name=name)
-        except NotFound:
+        # Already gone, or deleting started since it was listed
+        except (NotFound, FailedPrecondition):
             continue
-        logging.info(f'Requested delete of Dataproc cluster {name} ({ar_guid})')
         submitted_for_deletion.append(name)
 
-    if submitted_for_deletion:
-        check_deletion_started('Dataproc clusters', list_active)
-    return submitted_for_deletion
+    logging.info(f'Dataproc clusters submitted for deletion: {submitted_for_deletion}')
+    return DeletionRequest(submitted_for_deletion, list_active)
 
 
 def request_cancel(seqera: SeqeraApiClient, workflow_id: str, force: bool) -> None:
@@ -182,7 +209,6 @@ def cancel_workflow(params: dict) -> None:
         f'Analysis Runner On-Demand Job: cancelling workflow belonging to AR GUID: {params["ar_guid"]}'
     )
 
-    seqera = SeqeraApiClient(params['dataset'], params['access_level'])
     details: dict = {
         'requested_by': params['requested_by'],
         'keep_compute': params['keep_compute'],
@@ -193,6 +219,9 @@ def cancel_workflow(params: dict) -> None:
     access_level = params['access_level']
 
     try:
+        # Reads the dataset's Seqera config and token, so it can fail
+        seqera = SeqeraApiClient(dataset, access_level)
+
         # The AR server check this already.
         # Check again, in case the job is run directly
         asyncio.run(
@@ -224,19 +253,18 @@ def cancel_workflow(params: dict) -> None:
             # documented for AWS Batch:
             # https://docs.seqera.io/platform-cloud/compute-envs/aws-batch-options#residual-resources
             head_job_prefix = f'{HEAD_JOB_PREFIX}{workflow_id.lower()}-'
-            details['head_job'] = delete_batch_jobs(
-                project, region, f'name:"{head_job_prefix}"'
-            )
+            head_job = delete_batch_jobs(project, region, f'name:"{head_job_prefix}"')
+            wait_for_deletions(head_job)
 
-            # Delete task jobs with AR GUID label
-            details['batch_jobs'] = delete_batch_jobs(
+            # Delete task jobs matching the AR GUID
+            batch_jobs = delete_batch_jobs(
                 project, region, f'labels.{AR_GUID_NAME}="{ar_guid}"'
             )
 
-            # Delete Dataproc clusters with AR GUID label
-            details['dataproc_jobs'] = delete_dataproc_clusters(
-                project, region, ar_guid
-            )
+            # Delete dataproc clusters matching the AR GUID
+            dataproc_clusters = delete_dataproc_clusters(project, region, ar_guid)
+
+            wait_for_deletions(batch_jobs, dataproc_clusters)
 
     except Exception as e:
         logging.error(f'{CANCEL_FAILED_LOG_TEXT} {ar_guid}: {e!r}')

@@ -1,8 +1,5 @@
 """
-Analysis Runner on-demand Cloud Run Job. The server starts one execution per request,
-passing the task and its parameters as arguments (packages/server/on_demand.py).
-Currently cancels Seqera workflows and deletes their compute resources.
-Uses the server image and secrets.
+Analysis Runner on-demand Cloud Run Job.
 """
 
 import pulumi
