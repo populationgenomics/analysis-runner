@@ -47,7 +47,7 @@ SOURCE_LAUNCH_FIELDS = (
 )
 
 # https://docs.seqera.io/platform-cloud/monitoring/overview
-# UNKNOWN is treated as active
+# UNKNOWN is included in the active set
 SEQERA_ACTIVE_STATUSES = ('SUBMITTED', 'RUNNING', 'UNKNOWN')
 SEQERA_FINISHED_STATUSES = ('SUCCEEDED', 'FAILED', 'CANCELLED')
 

@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import json
 import logging
 import time
@@ -8,6 +9,7 @@ import requests
 from aiohttp import web
 from google.api_core.exceptions import NotFound
 from google.cloud import batch_v1, dataproc_v1
+from seqera import check_ar_guid_matches_run
 from seqera_api import (
     CANCEL_DONE,
     CANCEL_FAILED,
@@ -18,12 +20,6 @@ from seqera_api import (
 
 from cpg_utils.config import AR_GUID_NAME
 
-# If the cancel request fails or times out, how often to check whether the workflow
-# stopped anyway, and how long to wait between checks
-STATUS_CHECK_ATTEMPTS = 3
-STATUS_CHECK_INTERVAL_SECONDS = 30
-CANCEL_FAILED_LOG_TEXT = 'Analysis Runner Seqera cancel failed for'
-
 BATCH_INACTIVE_STATES = (
     batch_v1.JobStatus.State.SUCCEEDED,
     batch_v1.JobStatus.State.FAILED,
@@ -33,8 +29,25 @@ BATCH_INACTIVE_STATES = (
 )
 DATAPROC_INACTIVE_STATES = (dataproc_v1.ClusterStatus.State.DELETING,)
 
+# If the cancel request fails or times out, how often to check the workflow status
+# and how long to wait between checks
+STATUS_CHECK_ATTEMPTS = 3
+STATUS_CHECK_INTERVAL_SECONDS = 30
+
 DELETE_CHECK_ATTEMPTS = 3
 DELETE_CHECK_INTERVAL_SECONDS = 60
+
+CANCEL_FAILED_LOG_TEXT = 'Analysis Runner On-Demand Job: cancel failed for'
+HEAD_JOB_PREFIX = 'nf-launcher-'
+
+CANCEL_PARAM_TYPES = {
+    'ar_guid': str,
+    'workflow_id': str,
+    'dataset': str,
+    'access_level': str,
+    'requested_by': str,
+    'keep_compute': bool,
+}
 
 
 def check_deletion_started(kind: str, list_active: Callable[[], list[str]]) -> None:
@@ -52,11 +65,6 @@ def dataproc_client(region: str) -> dataproc_v1.ClusterControllerClient:
     return dataproc_v1.ClusterControllerClient(
         client_options={'api_endpoint': f'{region}-dataproc.googleapis.com:443'}
     )
-
-
-# Seqera names the Nextflow head job nf-launcher-<workflow id in lowercase>-<suffix>.
-# It has no ar-guid label.
-HEAD_JOB_PREFIX = 'nf-launcher-'
 
 
 def delete_batch_jobs(
@@ -88,23 +96,12 @@ def delete_batch_jobs(
             client.delete_job(name=name)
         except NotFound:
             continue
-        logging.info(f'Requested delete of Batch job {name}')
+        logging.info(f'Batch job deletion requested: {name}')
         submitted_for_deletion.append(name)
 
     if submitted_for_deletion:
         check_deletion_started('Batch jobs', list_active)
     return submitted_for_deletion
-
-
-def delete_head_job(
-    project: str,
-    region: str,
-    workflow_id: str,
-    client: batch_v1.BatchServiceClient | None = None,
-) -> list[str]:
-    """Delete the workflow's head job if it is still active."""
-    name_prefix = f'{HEAD_JOB_PREFIX}{workflow_id.lower()}-'
-    return delete_batch_jobs(project, region, f'name:"{name_prefix}"', client)
 
 
 def delete_dataproc_clusters(
@@ -165,16 +162,6 @@ def request_cancel(seqera: SeqeraApiClient, workflow_id: str, force: bool) -> No
     raise error
 
 
-CANCEL_PARAM_TYPES = {
-    'ar_guid': str,
-    'workflow_id': str,
-    'dataset': str,
-    'access_level': str,
-    'requested_by': str,
-    'keep_compute': bool,
-}
-
-
 def parse_cancel_params(raw: str) -> dict:
     """The cancel parameters from their JSON; raises if any is missing or invalid."""
     try:
@@ -192,7 +179,7 @@ def parse_cancel_params(raw: str) -> dict:
 
 def cancel_workflow(params: dict) -> None:
     logging.info(
-        f'Analysis Runner Seqera cancel: cancelling workflow belonging to AR GUID: {params["ar_guid"]}'
+        f'Analysis Runner On-Demand Job: cancelling workflow belonging to AR GUID: {params["ar_guid"]}'
     )
 
     seqera = SeqeraApiClient(params['dataset'], params['access_level'])
@@ -200,13 +187,27 @@ def cancel_workflow(params: dict) -> None:
         'requested_by': params['requested_by'],
         'keep_compute': params['keep_compute'],
     }
+    workflow_id = params['workflow_id']
+    ar_guid = params['ar_guid']
+    dataset = params['dataset']
+    access_level = params['access_level']
+
     try:
-        status = seqera.describe_workflow(params['workflow_id']).get('status')
+        # The AR server check this already.
+        # Check again, in case the job is run directly
+        asyncio.run(
+            check_ar_guid_matches_run(
+                ar_guid,
+                workflow_id,
+                dataset,
+                access_level,
+            )
+        )
+
+        status = seqera.describe_workflow(workflow_id).get('status')
         details['workflow_status'] = status
         if status in SEQERA_ACTIVE_STATUSES:
-            request_cancel(
-                seqera, params['workflow_id'], force=not params['keep_compute']
-            )
+            request_cancel(seqera, workflow_id, force=not params['keep_compute'])
 
         # Start deleting compute resources
         if not params['keep_compute']:
@@ -217,26 +218,35 @@ def cancel_workflow(params: dict) -> None:
             project = compute_env['config']['projectId']
             region = compute_env['config']['location']
 
-            # Head job first: while it runs, Nextflow can resubmit deleted tasks
-            details['head_job'] = delete_head_job(
-                project, region, params['workflow_id']
+            # Head job first: while it runs, Nextflow can resubmit deleted tasks.
+            # It has no ar-guid label.
+            # Job name format: nf-launcher-<workflow id in lowercase>-<suffix>,
+            # documented for AWS Batch:
+            # https://docs.seqera.io/platform-cloud/compute-envs/aws-batch-options#residual-resources
+            head_job_prefix = f'{HEAD_JOB_PREFIX}{workflow_id.lower()}-'
+            details['head_job'] = delete_batch_jobs(
+                project, region, f'name:"{head_job_prefix}"'
             )
+
+            # Delete task jobs with AR GUID label
             details['batch_jobs'] = delete_batch_jobs(
-                project, region, f'labels.{AR_GUID_NAME}="{params["ar_guid"]}"'
+                project, region, f'labels.{AR_GUID_NAME}="{ar_guid}"'
             )
+
+            # Delete Dataproc clusters with AR GUID label
             details['dataproc_jobs'] = delete_dataproc_clusters(
-                project, region, params['ar_guid']
+                project, region, ar_guid
             )
 
     except Exception as e:
-        logging.error(f'{CANCEL_FAILED_LOG_TEXT} {params["ar_guid"]}: {e!r}')
+        logging.error(f'{CANCEL_FAILED_LOG_TEXT} {ar_guid}: {e!r}')
         details['cancel_status'] = CANCEL_FAILED
         raise
 
     details['cancel_status'] = CANCEL_DONE
 
     logging.info(
-        f'Cancelled workflow {params["workflow_id"]} (AR GUID: {params["ar_guid"]}): '
+        f'Cancelled workflow {workflow_id} (AR GUID: {ar_guid}): '
         f'{json.dumps(details, default=str)}'
     )
 

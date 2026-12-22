@@ -211,8 +211,8 @@ def main() -> None:
             'No Metamist project accessible for the Analysis Runner Scheduled Job'
         )
 
-    job_timeout_timestamp = time.monotonic() + JOB_DEADLINE_SECONDS
     pending_entries = get_pending_entries(project_names)
+    job_timeout_timestamp = time.monotonic() + JOB_DEADLINE_SECONDS
     seqera_clients: dict[tuple, SeqeraApiClient] = {}
 
     resolved = 0
