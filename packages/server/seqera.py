@@ -19,6 +19,7 @@ from seqera_api import (
     ACTIVE_RUN_STATUSES,
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
+    MAX_RUN_NAME_LENGTH,
     RESUMABLE_RUN_STATUSES,
     SEQERA_STATUS_KEY,
     SOURCE_LAUNCH_FIELDS,
@@ -80,7 +81,6 @@ async def parse_repository(repository: str) -> tuple[str, str]:
 
 SYNTAX_PARSERS = ('v1', 'v2')
 DEFAULT_SYNTAX_PARSER = 'v2'
-MAX_RUN_NAME_LENGTH = 80
 
 
 def apply_seqera_launch_options(params: dict) -> None:
@@ -174,7 +174,6 @@ def get_source_ar_guid(source_launch: dict) -> str:
 
 
 def get_source_launch(seqera: SeqeraApiClient, params: dict) -> tuple[dict, str]:
-
     source_id = params['workflow_id']
     source_launch = seqera.describe_workflow_launch(source_id)
 
@@ -194,7 +193,6 @@ def get_source_launch(seqera: SeqeraApiClient, params: dict) -> tuple[dict, str]
 async def check_ar_guid_matches_run(
     ar_guid: str, workflow_id: str, dataset: str, access_level: str
 ) -> None:
-
     metamist_project = get_metamist_project(dataset, access_level)
     entries = await get_entries_by_ar_guid(metamist_project, ar_guid)
     if not entries:
@@ -425,35 +423,11 @@ async def get_workflow_id_by_ar_guid(
     return workflow_id
 
 
-def cancel_job_args(
-    ar_guid: str,
-    workflow_id: str,
-    params: dict,
-    email: str,
-    keep_compute: bool,
-) -> list[str]:
-    """The on-demand job's arguments to cancel this workflow (on_demand.py cancel)."""
-    cancel_params = {
-        'ar_guid': ar_guid,
-        'workflow_id': workflow_id,
-        'dataset': params['dataset'],
-        'access_level': params['access_level'],
-        'requested_by': email,
-        'keep_compute': keep_compute,
-    }
-    return ['cancel', json.dumps(cancel_params)]
-
-
-ON_DEMAND_JOB = 'ON_DEMAND_JOB'
-
-
-async def start_cancel_job(ar_guid: str, job_args: list[str]) -> None:
-
-    job_name = os.getenv(ON_DEMAND_JOB)
+async def start_cancel_job(ar_guid: str, cancel_params: dict) -> None:
+    job_args = ['cancel', json.dumps(cancel_params)]
+    job_name = os.getenv('ON_DEMAND_JOB')
     if not job_name:
-        raise web.HTTPInternalServerError(
-            reason=f'Cancel not supported: {ON_DEMAND_JOB} is not set on the server'
-        )
+        raise web.HTTPInternalServerError(reason='Cancel not supported on this server.')
 
     request = run_v2.RunJobRequest(
         name=job_name,
@@ -466,12 +440,11 @@ async def start_cancel_job(ar_guid: str, job_args: list[str]) -> None:
     try:
         operation = await run_v2.JobsAsyncClient().run_job(request=request, timeout=20)
     except GoogleAPIError:
-        # The error and traceback are logged here, not chained to the response
         logging.exception(
             f'Could not start the on-demand job {job_name} for AR GUID {ar_guid}'
         )
         raise web.HTTPInternalServerError(
-            reason='Could not submit the cancel request'
+            reason='Could not process the cancel request. Please try again later'
         ) from None
 
     logging.info(
@@ -625,8 +598,7 @@ def add_seqera_routes(routes: web.RouteTableDef):
             )
             if launch_ar_guid != ar_guid:
                 raise web.HTTPBadRequest(
-                    reason=f'Retrieved workflow {workflow_id} was not launched with '
-                    f'AR GUID {ar_guid}'
+                    reason=f'Retrieved workflow was not launched with AR GUID {ar_guid}'
                 )
         else:
             workflow_id = run_id
@@ -642,20 +614,21 @@ def add_seqera_routes(routes: web.RouteTableDef):
             if status not in ACTIVE_RUN_STATUSES:
                 return web.Response(
                     text=(
-                        f'Workflow {workflow_id} is already {status}, so there is '
+                        f'Workflow {workflow_id} (AR GUID {ar_guid}) is already {status}, so there is '
                         'nothing to cancel. To delete any residual compute resources, run '
                         '--cancel without --keep-compute.\n'
                     )
                 )
 
-        job_args = cancel_job_args(
-            ar_guid,
-            workflow_id,
-            params,
-            email=email,
-            keep_compute=keep_compute,
-        )
-        await start_cancel_job(ar_guid, job_args)
+        cancel_params = {
+            'ar_guid': ar_guid,
+            'workflow_id': workflow_id,
+            'dataset': dataset,
+            'access_level': access_level,
+            'requested_by': email,
+            'keep_compute': keep_compute,
+        }
+        await start_cancel_job(ar_guid, cancel_params)
 
         deleting = (
             '' if keep_compute else ', along with its associated GCP compute resources'

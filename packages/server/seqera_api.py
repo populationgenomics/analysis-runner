@@ -1,6 +1,3 @@
-# Also used by the scheduled job (scheduled_job.py), which runs without the server's
-# env (DRIVER_IMAGE, MEMBERS_CACHE_LOCATION) in util.py.
-
 import json
 import os
 
@@ -18,6 +15,7 @@ BATCH_URL_UNAVAILABLE = 'URL UNAVAILABLE'
 # Metamist meta key, set when the entry is reused for a resumed run
 UPDATED_TIMESTAMP_KEY = 'updated_timestamp'
 
+MAX_RUN_NAME_LENGTH = 80
 # https://docs.seqera.io/platform-api/create-workflow-launch resume/relaunch fields
 SOURCE_LAUNCH_FIELDS = (
     'pipeline',
