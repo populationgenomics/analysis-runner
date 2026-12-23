@@ -11,6 +11,12 @@ from ar import add_analysis_runner_routes
 from config import add_config_routes
 from cromwell import add_cromwell_routes
 from seqera import add_seqera_routes
+from util import DRIVER_IMAGE, MEMBERS_CACHE_LOCATION, ON_DEMAND_JOB
+
+# Check that server variables are set
+assert DRIVER_IMAGE and isinstance(DRIVER_IMAGE, str)
+assert MEMBERS_CACHE_LOCATION
+assert ON_DEMAND_JOB
 
 # Patching asyncio *before* importing the Hail Batch module is necessary to avoid a
 # "Cannot enter into task" error.

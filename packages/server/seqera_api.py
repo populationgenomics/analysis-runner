@@ -1,6 +1,3 @@
-# Also used by the scheduled job (scheduled_job.py), which runs without the server's
-# env (DRIVER_IMAGE, MEMBERS_CACHE_LOCATION) in util.py.
-
 import json
 import os
 
@@ -18,6 +15,7 @@ BATCH_URL_UNAVAILABLE = 'URL UNAVAILABLE'
 # Metamist meta key, set when the entry is reused for a resumed run
 UPDATED_TIMESTAMP_KEY = 'updated_timestamp'
 
+MAX_RUN_NAME_LENGTH = 80
 # https://docs.seqera.io/platform-api/create-workflow-launch resume/relaunch fields
 SOURCE_LAUNCH_FIELDS = (
     'pipeline',
@@ -45,6 +43,14 @@ SOURCE_LAUNCH_FIELDS = (
     'pipelineSchemaId',
     'overrideNextflowFusionVersion',
 )
+
+# https://docs.seqera.io/platform-cloud/monitoring/overview
+ACTIVE_RUN_STATUSES = ('SUBMITTED', 'RUNNING')
+RESUMABLE_RUN_STATUSES = ('FAILED', 'CANCELLED')
+FINISHED_STATUSES = ('SUCCEEDED', 'FAILED', 'CANCELLED')
+
+CANCEL_DONE = 'DONE'
+CANCEL_FAILED = 'FAILED'
 
 SEQERA_KEYS = {
     'commit_id': 'commitId',
@@ -101,20 +107,29 @@ class SeqeraApiClient:
         response.raise_for_status()
         return response.json()
 
-    def post(self, endpoint: str, body: dict, params: dict | None = None) -> dict:
+    def post(
+        self,
+        endpoint: str,
+        body: dict,
+        params: dict | None = None,
+        timeout: int = 60,
+    ) -> dict:
         headers = {
             'Authorization': f'Bearer {self.token}',
             'Content-Type': 'application/json',
         }
         url = f'{self.api_url}/{endpoint}'
         response = requests.post(
-            url, headers=headers, params=params, json=body, timeout=60
+            url, headers=headers, params=params, json=body, timeout=timeout
         )
 
         if not response.ok and response.text:
             reason = f'{response.status_code} {response.reason}: {response.text}'
             raise web.HTTPBadRequest(reason=reason)
         response.raise_for_status()
+        if not response.content:
+            # e.g. 204 No Content from workflow cancel
+            return {}
         return response.json()
 
     @property
@@ -142,8 +157,10 @@ class SeqeraApiClient:
         return response['computeEnv']
 
     def describe_workflow(self, workflow_id: str) -> dict:
-        response = self.get(f'workflow/{workflow_id}', params=self.workspace_param)
-        return response['workflow']
+        return self.get(f'workflow/{workflow_id}', params=self.workspace_param)
+
+    def get_workflow(self, workflow_id: str) -> dict:
+        return self.describe_workflow(workflow_id)['workflow']
 
     def launch_workflow(self, params: dict, ar_guid: str) -> str:
         launch = {
@@ -198,3 +215,11 @@ class SeqeraApiClient:
             'workflow/launch', {'launch': launch}, self.workspace_param
         )
         return response['workflowId']
+
+    def cancel_workflow(self, workflow_id: str, force: bool = False) -> None:
+        # https://docs.seqera.io/platform-api/cancel-workflow
+        # force: Cancel on the Platform side even if it cannot be cancelled on the CE provider side.
+        params = dict(self.workspace_param)
+        if force:
+            params['force'] = 'true'
+        self.post(f'workflow/{workflow_id}/cancel', {}, params, timeout=300)

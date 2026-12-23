@@ -5,6 +5,7 @@ Utility methods for analysis-runner server
 import json
 import os
 import random
+import re
 import urllib.parse
 import uuid
 from typing import Any, Self
@@ -26,11 +27,11 @@ ALLOWED_CONTAINER_IMAGE_PREFIXES = (
     'australia-southeast1-docker.pkg.dev/analysis-runner/',
     'australia-southeast1-docker.pkg.dev/cpg-common/images/',
 )
-DRIVER_IMAGE = os.getenv('DRIVER_IMAGE')
-assert DRIVER_IMAGE and isinstance(DRIVER_IMAGE, str)
 
+# Required only by the server and validated at startup.
+DRIVER_IMAGE = os.getenv('DRIVER_IMAGE')
 MEMBERS_CACHE_LOCATION = os.getenv('MEMBERS_CACHE_LOCATION')
-assert MEMBERS_CACHE_LOCATION
+ON_DEMAND_JOB = os.getenv('ON_DEMAND_JOB')
 
 CONFIG_PATH_PREFIXES = {'gcp': os.getenv('CONFIG_PATH_PREFIX', 'gs://cpg-config')}
 SUPPORTED_CLOUD_ENVIRONMENTS = {'gcp'}
@@ -48,6 +49,16 @@ def generate_ar_guid() -> str:
         # but that's not a problem for our purposes
         guid = random.choice('abcdef') + guid[1:]  # noqa: S311
     return guid.lower()
+
+
+# An AR GUID is a 36-character lowercase UUID (generate_ar_guid)
+AR_GUID_PATTERN = re.compile(
+    r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+)
+
+
+def is_ar_guid(run_id: str) -> bool:
+    return AR_GUID_PATTERN.fullmatch(run_id) is not None
 
 
 # cache the result for 60 seconds, so we can call this function multiple times

@@ -14,6 +14,7 @@ from metamist_util import get_dataset
 from seqera_api import (
     BATCH_URL_UNAVAILABLE,
     CONFIG_PENDING,
+    FINISHED_STATUSES,
     SEQERA_STATUS_KEY,
     UPDATED_TIMESTAMP_KEY,
     SeqeraApiClient,
@@ -27,8 +28,6 @@ JOB_DEADLINE_SECONDS = int(os.getenv('JOB_DEADLINE_SECONDS', '240'))
 UNRESOLVED_AFTER = datetime.timedelta(hours=2)
 
 CONFIG_UNRESOLVED = 'CONFIG_UNRESOLVED'  # A custom status
-# https://docs.seqera.io/platform-cloud/monitoring/overview
-SEQERA_FINISHED_STATUSES = ('SUCCEEDED', 'FAILED', 'CANCELLED')
 
 MY_PROJECTS_QUERY = gql(
     """
@@ -112,7 +111,7 @@ def get_missing_batch_url(seqera: SeqeraApiClient, entry: dict) -> str | None:
 
 def fetch_workflow(entry: dict, seqera: SeqeraApiClient) -> dict:
     workflow_id = entry['meta']['workflow_id']
-    return seqera.describe_workflow(workflow_id)
+    return seqera.get_workflow(workflow_id)
 
 
 def get_entry_age(entry: dict) -> datetime.timedelta:
@@ -178,7 +177,7 @@ def resolve_entry(entry: dict, clients: dict[tuple, SeqeraApiClient]) -> bool:
         )
         return True
 
-    if workflow_status in SEQERA_FINISHED_STATUSES:
+    if workflow_status in FINISHED_STATUSES:
         # Update the Metamist entry, if the config can not be resolved even after the workflow has finished.
         update_metamist_entry(
             entry['arGuid'],

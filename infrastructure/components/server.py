@@ -37,7 +37,6 @@ class ServerSpec:
 AR_SERVERS = [ServerSpec(**spec) for spec in config.require_object('server_services')]
 SERVER_INVOKERS: list[str] = config.get_object('server_invokers') or []
 MEMBERS_CACHE_BUCKET = config.require('members_cache_bucket')
-SERVER_SECRETS: list[str] = config.require_object('server_secrets')
 
 SERVER_CONFIG_SECRET = 'server-config'  # noqa: S105 - secret name, not a value
 
@@ -48,6 +47,8 @@ def _image_tag(spec: ServerSpec) -> str:
 
 def create_server_resources(
     images_repo: gcp.artifactregistry.Repository,
+    secrets: dict[str, gcp.secretmanager.Secret],
+    on_demand_job_name: pulumi.Output[str],
     members_cache_bucket: gcp.storage.Bucket | None = None,
 ) -> dict[str, pulumi.Resource]:
 
@@ -100,39 +101,18 @@ def create_server_resources(
             member=member,
         )
 
-    # Create secrets and add their accessors for a subset of secrets
-    # Cromwell secrets are managed in cpg-infra
-    # Secret values are not managed via IaC.
-    secrets: dict[str, gcp.secretmanager.Secret] = {}
-    secret_accessors: list[gcp.secretmanager.SecretIamMember] = []
-    for secret_name in SERVER_SECRETS:
-        secret = gcp.secretmanager.Secret(
-            f'{secret_name}-secret',
-            secret_id=secret_name,
+    # Server access to the secrets
+    secret_accessors = [
+        gcp.secretmanager.SecretIamMember(
+            f'{secret_name}-server-accessor',
             project=PROJECT,
-            replication=gcp.secretmanager.SecretReplicationArgs(
-                user_managed=gcp.secretmanager.SecretReplicationUserManagedArgs(
-                    replicas=[
-                        gcp.secretmanager.SecretReplicationUserManagedReplicaArgs(
-                            location=REGION
-                        ),
-                    ],
-                ),
-            ),
+            secret_id=secret.secret_id,
+            role='roles/secretmanager.secretAccessor',
+            member=server_member,
             opts=pulumi.ResourceOptions(protect=True),
         )
-
-        secrets[secret_name] = secret
-        secret_accessors.append(
-            gcp.secretmanager.SecretIamMember(
-                f'{secret_name}-server-accessor',
-                project=PROJECT,
-                secret_id=secret.secret_id,
-                role='roles/secretmanager.secretAccessor',
-                member=server_member,
-                opts=pulumi.ResourceOptions(protect=True),
-            )
-        )
+        for secret_name, secret in secrets.items()
+    ]
 
     # Create cloud run services
     services = {
@@ -143,6 +123,7 @@ def create_server_resources(
             server_image=image_ref(images_repo, 'server', _image_tag(spec)),
             driver_image=image_ref(images_repo, 'driver', _image_tag(spec)),
             server_config_secret=secrets[SERVER_CONFIG_SECRET],
+            on_demand_job_name=on_demand_job_name,
             depends_on=secret_accessors,
         )
         for spec in AR_SERVERS
@@ -175,7 +156,6 @@ def create_server_resources(
     return {
         'server_sa': server_sa,
         'cpg_config_bucket': cpg_config_bucket,
-        **secrets,
         **services,
     }
 
@@ -186,6 +166,7 @@ def _create_cloud_run_server(
     server_image: pulumi.Output[str],
     driver_image: pulumi.Output[str],
     server_config_secret: gcp.secretmanager.Secret,
+    on_demand_job_name: pulumi.Output[str],
     depends_on: list[pulumi.Resource],
 ) -> gcp.cloudrunv2.Service:
     return gcp.cloudrunv2.Service(
@@ -236,6 +217,11 @@ def _create_cloud_run_server(
                         gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
                             name='ANALYSIS_RUNNER_PROJECT_ID',
                             value=PROJECT,
+                        ),
+                        # The job that runs cancel requests
+                        gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
+                            name='ON_DEMAND_JOB',
+                            value=on_demand_job_name,
                         ),
                         *(
                             gcp.cloudrunv2.ServiceTemplateContainerEnvArgs(
