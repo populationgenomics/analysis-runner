@@ -12,6 +12,8 @@ REGION = gcp_config.require('region')
 
 config = pulumi.Config()
 
+SERVER_SECRETS: list[str] = config.require_object('server_secrets')
+
 
 def create_common_resources() -> dict[str, pulumi.Resource]:
     # Server, driver and web images.
@@ -58,6 +60,27 @@ def create_common_resources() -> dict[str, pulumi.Resource]:
         )
 
     return resources
+
+
+def create_secret_containers() -> dict[str, gcp.secretmanager.Secret]:
+    return {
+        secret_name: gcp.secretmanager.Secret(
+            f'{secret_name}-secret',
+            secret_id=secret_name,
+            project=PROJECT,
+            replication=gcp.secretmanager.SecretReplicationArgs(
+                user_managed=gcp.secretmanager.SecretReplicationUserManagedArgs(
+                    replicas=[
+                        gcp.secretmanager.SecretReplicationUserManagedReplicaArgs(
+                            location=REGION
+                        ),
+                    ],
+                ),
+            ),
+            opts=pulumi.ResourceOptions(protect=True),
+        )
+        for secret_name in SERVER_SECRETS
+    }
 
 
 def _images_cleanup_policies() -> list[

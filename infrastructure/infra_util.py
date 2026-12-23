@@ -7,6 +7,8 @@ SERVER_IMAGE_TAG = config.require('server_image_tag')
 SMOKE_TEST_IMAGE_TAG = config.get('smoke_test_image_tag') or SERVER_IMAGE_TAG
 WEB_IMAGE_TAG = config.require('web_image_tag')
 
+ON_DEMAND_JOB = 'on-demand-job'
+
 
 def member_resource_name(member: str) -> str:
     return member.split('@', maxsplit=1)[0].replace(':', '-').replace('.', '-')
