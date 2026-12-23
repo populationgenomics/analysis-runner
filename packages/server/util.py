@@ -31,6 +31,7 @@ ALLOWED_CONTAINER_IMAGE_PREFIXES = (
 # Required only by the server and validated at startup.
 DRIVER_IMAGE = os.getenv('DRIVER_IMAGE')
 MEMBERS_CACHE_LOCATION = os.getenv('MEMBERS_CACHE_LOCATION')
+ON_DEMAND_JOB = os.getenv('ON_DEMAND_JOB')
 
 CONFIG_PATH_PREFIXES = {'gcp': os.getenv('CONFIG_PATH_PREFIX', 'gs://cpg-config')}
 SUPPORTED_CLOUD_ENVIRONMENTS = {'gcp'}

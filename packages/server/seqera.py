@@ -1,7 +1,6 @@
 import datetime
 import json
 import logging
-import os
 import re
 from typing import Any
 
@@ -27,6 +26,7 @@ from seqera_api import (
     SeqeraApiClient,
 )
 from util import (
+    ON_DEMAND_JOB,
     GithubUrl,
     check_allowed_repos,
     check_branch_contains_commit,
@@ -425,12 +425,8 @@ async def get_workflow_id_by_ar_guid(
 
 async def start_cancel_job(ar_guid: str, cancel_params: dict) -> None:
     job_args = ['cancel', json.dumps(cancel_params)]
-    job_name = os.getenv('ON_DEMAND_JOB')
-    if not job_name:
-        raise web.HTTPInternalServerError(reason='Cancel not supported on this server.')
-
     request = run_v2.RunJobRequest(
-        name=job_name,
+        name=ON_DEMAND_JOB,
         overrides=run_v2.RunJobRequest.Overrides(
             container_overrides=[
                 run_v2.RunJobRequest.Overrides.ContainerOverride(args=job_args)
@@ -441,7 +437,7 @@ async def start_cancel_job(ar_guid: str, cancel_params: dict) -> None:
         operation = await run_v2.JobsAsyncClient().run_job(request=request, timeout=20)
     except GoogleAPIError:
         logging.exception(
-            f'Could not start the on-demand job {job_name} for AR GUID {ar_guid}'
+            f'Could not start the on-demand job {ON_DEMAND_JOB} for AR GUID {ar_guid}'
         )
         raise web.HTTPInternalServerError(
             reason='Could not process the cancel request. Please try again later'

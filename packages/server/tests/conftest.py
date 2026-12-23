@@ -9,3 +9,4 @@ def pytest_configure(config: pytest.Config):
     """
     os.environ['DRIVER_IMAGE'] = 'driver'
     os.environ['MEMBERS_CACHE_LOCATION'] = 'member-cache-dir'
+    os.environ['ON_DEMAND_JOB'] = 'on-demand-job'
