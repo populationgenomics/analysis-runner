@@ -119,11 +119,9 @@ def delete_batch_jobs(
             )
         )
 
-    def list_active() -> list[str]:
+    def active(jobs: list[batch_v1.Job]) -> list[str]:
         return [
-            job.name
-            for job in list_jobs()
-            if job.status.state not in BATCH_INACTIVE_STATES
+            job.name for job in jobs if job.status.state not in BATCH_INACTIVE_STATES
         ]
 
     jobs = list_jobs()
@@ -133,7 +131,7 @@ def delete_batch_jobs(
     )
 
     submitted_for_deletion = []
-    for name in [j.name for j in jobs if j.status.state not in BATCH_INACTIVE_STATES]:
+    for name in active(jobs):
         try:
             # Submit delete request to the API and return.
             # Does not wait till the deletion completes.
@@ -144,7 +142,7 @@ def delete_batch_jobs(
         submitted_for_deletion.append(name)
 
     logging.info(f'Batch jobs submitted for deletion: {submitted_for_deletion}')
-    return DeletionRequest(submitted_for_deletion, list_active)
+    return DeletionRequest(submitted_for_deletion, lambda: active(list_jobs()))
 
 
 def delete_dataproc_clusters(
@@ -166,10 +164,10 @@ def delete_dataproc_clusters(
             )
         )
 
-    def list_active() -> list[str]:
+    def active(clusters: list[dataproc_v1.Cluster]) -> list[str]:
         return [
             cluster.cluster_name
-            for cluster in list_clusters()
+            for cluster in clusters
             if cluster.status.state not in DATAPROC_INACTIVE_STATES
         ]
 
@@ -180,11 +178,7 @@ def delete_dataproc_clusters(
     )
 
     submitted_for_deletion = []
-    for name in [
-        c.cluster_name
-        for c in clusters
-        if c.status.state not in DATAPROC_INACTIVE_STATES
-    ]:
+    for name in active(clusters):
         try:
             # Submit delete request to the API and return.
             # Does not wait till the deletion completes.
@@ -195,7 +189,7 @@ def delete_dataproc_clusters(
         submitted_for_deletion.append(name)
 
     logging.info(f'Dataproc clusters submitted for deletion: {submitted_for_deletion}')
-    return DeletionRequest(submitted_for_deletion, list_active)
+    return DeletionRequest(submitted_for_deletion, lambda: active(list_clusters()))
 
 
 def request_cancel(seqera: SeqeraApiClient, workflow_id: str, force: bool) -> None:
