@@ -159,8 +159,10 @@ class SeqeraApiClient:
         return response['computeEnv']
 
     def describe_workflow(self, workflow_id: str) -> dict:
-        response = self.get(f'workflow/{workflow_id}', params=self.workspace_param)
-        return response['workflow']
+        return self.get(f'workflow/{workflow_id}', params=self.workspace_param)
+
+    def get_workflow(self, workflow_id: str) -> dict:
+        return self.describe_workflow(workflow_id)['workflow']
 
     def launch_workflow(self, params: dict, ar_guid: str) -> str:
         launch = {

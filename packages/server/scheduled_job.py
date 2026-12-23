@@ -111,7 +111,7 @@ def get_missing_batch_url(seqera: SeqeraApiClient, entry: dict) -> str | None:
 
 def fetch_workflow(entry: dict, seqera: SeqeraApiClient) -> dict:
     workflow_id = entry['meta']['workflow_id']
-    return seqera.describe_workflow(workflow_id)
+    return seqera.get_workflow(workflow_id)
 
 
 def get_entry_age(entry: dict) -> datetime.timedelta:

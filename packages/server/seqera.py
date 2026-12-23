@@ -291,7 +291,7 @@ async def resume_run(
         session_workflow_ids.append(w['id'])
 
     if source_workflow is None:
-        source_workflow = seqera.describe_workflow(source_id)
+        source_workflow = seqera.get_workflow(source_id)
 
     if source_workflow.get('status') not in RESUMABLE_RUN_STATUSES:
         raise web.HTTPBadRequest(
@@ -638,7 +638,7 @@ def add_seqera_routes(routes: web.RouteTableDef):
         keep_compute = bool(params.get('keep_compute', False))
         if keep_compute:
             # Without teardown there is nothing to do for a workflow that has stopped
-            status = seqera.describe_workflow(workflow_id).get('status')
+            status = seqera.get_workflow(workflow_id).get('status')
             if status not in ACTIVE_RUN_STATUSES:
                 return web.Response(
                     text=(

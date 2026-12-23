@@ -45,7 +45,6 @@ DELETE_CHECK_ATTEMPTS = 3
 DELETE_CHECK_INTERVAL_SECONDS = 60
 
 CANCEL_FAILED_LOG_TEXT = 'Analysis Runner On-Demand Job: cancel failed for'
-HEAD_JOB_PREFIX = 'nf-launcher-'
 
 # Add UNKNOWN status as an active
 CANCEL_STATUSES = (*ACTIVE_RUN_STATUSES, 'UNKNOWN')
@@ -110,18 +109,31 @@ def delete_batch_jobs(
 
     client = client or batch_v1.BatchServiceClient()
 
+    def list_jobs() -> list[batch_v1.Job]:
+        return list(
+            client.list_jobs(
+                request=batch_v1.ListJobsRequest(
+                    parent=f'projects/{project}/locations/{region}',
+                    filter=list_filter,
+                )
+            )
+        )
+
     def list_active() -> list[str]:
         return [
             job.name
-            for job in client.list_jobs(
-                parent=f'projects/{project}/locations/{region}',
-                filter=list_filter,
-            )
+            for job in list_jobs()
             if job.status.state not in BATCH_INACTIVE_STATES
         ]
 
+    jobs = list_jobs()
+    logging.info(
+        f'Batch jobs found for {list_filter}: '
+        f'{ {job.name: job.status.state.name for job in jobs} }'
+    )
+
     submitted_for_deletion = []
-    for name in list_active():
+    for name in [j.name for j in jobs if j.status.state not in BATCH_INACTIVE_STATES]:
         try:
             # Submit delete request to the API and return.
             # Does not wait till the deletion completes.
@@ -145,20 +157,37 @@ def delete_dataproc_clusters(
 
     client = client or dataproc_client(region)
 
-    def list_active() -> list[str]:
-        return [
-            cluster.cluster_name
-            for cluster in client.list_clusters(
+    def list_clusters() -> list[dataproc_v1.Cluster]:
+        return list(
+            client.list_clusters(
                 project_id=project,
                 region=region,
                 filter=f'labels.{AR_GUID_NAME} = {ar_guid}',
             )
+        )
+
+    def list_active() -> list[str]:
+        return [
+            cluster.cluster_name
+            for cluster in list_clusters()
             if cluster.status.state not in DATAPROC_INACTIVE_STATES
         ]
 
+    clusters = list_clusters()
+    logging.info(
+        f'Dataproc clusters found for {AR_GUID_NAME} {ar_guid}: '
+        f'{ {c.cluster_name: c.status.state.name for c in clusters} }'
+    )
+
     submitted_for_deletion = []
-    for name in list_active():
+    for name in [
+        c.cluster_name
+        for c in clusters
+        if c.status.state not in DATAPROC_INACTIVE_STATES
+    ]:
         try:
+            # Submit delete request to the API and return.
+            # Does not wait till the deletion completes.
             client.delete_cluster(project_id=project, region=region, cluster_name=name)
         # Already gone, or deleting started since it was listed
         except (NotFound, FailedPrecondition):
@@ -181,7 +210,7 @@ def request_cancel(seqera: SeqeraApiClient, workflow_id: str, force: bool) -> No
 
     # Wait, then check whether the workflow stopped anyway
     for _ in range(STATUS_CHECK_ATTEMPTS):
-        status = seqera.describe_workflow(workflow_id).get('status')
+        status = seqera.get_workflow(workflow_id).get('status')
         if status in FINISHED_STATUSES:
             logging.warning(
                 f'Cancel request for {workflow_id} failed ({error}), '
@@ -236,8 +265,13 @@ def cancel_workflow(params: dict) -> None:
             )
         )
 
-        status = seqera.describe_workflow(workflow_id).get('status')
+        workflow = seqera.describe_workflow(workflow_id)
+        status = workflow['workflow'].get('status')
         details['workflow_status'] = status
+
+        head_job_operation = (workflow.get('jobInfo') or {}).get('operationId') or ''
+        _, _, head_job_uid = head_job_operation.partition('/')
+
         if status in CANCEL_STATUSES:
             request_cancel(seqera, workflow_id, force=not params['keep_compute'])
 
@@ -251,13 +285,10 @@ def cancel_workflow(params: dict) -> None:
             region = compute_env['config']['location']
 
             # Head job first: while it runs, Nextflow can resubmit deleted tasks.
-            # It has no ar-guid label.
-            # Job name format: nf-launcher-<workflow id in lowercase>-<suffix>,
-            # documented for AWS Batch:
-            # https://docs.seqera.io/platform-cloud/compute-envs/aws-batch-options#residual-resources
-            head_job_prefix = f'{HEAD_JOB_PREFIX}{workflow_id.lower()}-'
-            head_job = delete_batch_jobs(project, region, f'name:"{head_job_prefix}"')
-            wait_for_deletions(head_job)
+            # Head job does not have AR GUID label, so filter on batch UID
+            if head_job_uid:
+                head_job = delete_batch_jobs(project, region, f'uid="{head_job_uid}"')
+                wait_for_deletions(head_job)
 
             # Delete task jobs matching the AR GUID
             batch_jobs = delete_batch_jobs(

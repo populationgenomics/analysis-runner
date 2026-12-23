@@ -27,11 +27,10 @@ ALLOWED_CONTAINER_IMAGE_PREFIXES = (
     'australia-southeast1-docker.pkg.dev/analysis-runner/',
     'australia-southeast1-docker.pkg.dev/cpg-common/images/',
 )
-DRIVER_IMAGE = os.getenv('DRIVER_IMAGE')
-assert DRIVER_IMAGE and isinstance(DRIVER_IMAGE, str)
 
+# Required only by the server and validated at startup.
+DRIVER_IMAGE = os.getenv('DRIVER_IMAGE')
 MEMBERS_CACHE_LOCATION = os.getenv('MEMBERS_CACHE_LOCATION')
-assert MEMBERS_CACHE_LOCATION
 
 CONFIG_PATH_PREFIXES = {'gcp': os.getenv('CONFIG_PATH_PREFIX', 'gs://cpg-config')}
 SUPPORTED_CLOUD_ENVIRONMENTS = {'gcp'}
